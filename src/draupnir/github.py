@@ -12,7 +12,7 @@ import shutil
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import cast
@@ -66,11 +66,16 @@ class BuildState:
 
     state is success, failure, pending or none when it was read from GitHub. A wait for a build
     can also end with cancelled or timeout. Those two carry the jobs of the last state it read.
+
+    read_at is when draupnir read the state from GitHub, so the dashboard can say how old a
+    state is. Two readings that found the same jobs are equal, because read_at is left out of
+    the comparison. A state a wait made up, such as cancelled, has no read_at.
     """
 
     sha: str
     state: str
     items: tuple[BuildItem, ...] = ()
+    read_at: datetime | None = field(default=None, compare=False)
 
     def summary(self) -> str:
         """The state and how many jobs are in each state, for example "pending (1 success)"."""
@@ -298,7 +303,7 @@ def build_state(repo: Path, sha: str) -> BuildState:
         overall = PENDING
     else:
         overall = SUCCESS
-    return BuildState(sha, overall, tuple(items))
+    return BuildState(sha, overall, tuple(items), datetime.now())
 
 
 # ----- Polling without hitting the rate limit ----------------------------------------------

@@ -119,9 +119,22 @@ the state is unknown. A wait counts that as a failed poll, and fast-forward main
 reads fetch every page, so a failure on a later page is never missed.
 
 **D34. Following a build.** When the user stops waiting or the wait times out, the Build column
-keeps the last state, because the build keeps running. The login check runs
-`gh auth status --hostname <host>` and reads only the exit code. `build` and `push --follow` exit
-with 3 when the build is not green.
+keeps the last state, because the build keeps running. D63 says how it shows that the state is
+old. The login check runs `gh auth status --hostname <host>` and reads only the exit code.
+`build` and `push --follow` exit with 3 when the build is not green.
+
+**D63. A pending build says when it was read, and Refresh reads it again.** D34 keeps the last
+state the Build column saw, and nothing said that draupnir had stopped looking. A build that
+ended an hour ago still said `pending`, in the same colour as a build draupnir waits for. Now a
+pending build that nobody follows is grey and carries the time of the reading, and the details
+line says that Refresh reads it again. Refresh and Fetch all do read it again, for every clone
+whose last state was pending and whose build nobody follows. They read the commit that state
+belongs to, so a state of an older commit stays a state of that commit. Only a clone the
+dashboard already knows a build of is read, so a refresh asks GitHub about nothing the user has
+not asked about. The timer refresh never reads a build, so a dashboard that stands open costs
+nothing. The read runs in a worker thread and does not make the dashboard busy, because it only
+reads, as a followed build does (D61). Every other state is the end of a build, so only pending
+goes grey and only pending is read again.
 
 **D39. Polling that respects the rate limit.** A fixed poll every 15 seconds costs two requests
 each time, so one long build could use hundreds. The wait estimates the build time from an

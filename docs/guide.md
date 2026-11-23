@@ -180,6 +180,13 @@ The output area shows every command as it runs. Lines about a followed build hav
 front of them. "Stop waiting" ends the wait for every build draupnir follows, and the wait of the
 running action, but never a build itself. "Build status" reads the result again later.
 
+**A build nobody follows.** The Build column shows the last state draupnir read. When a wait
+ends before the build does, because you stopped waiting or it timed out, the state stays
+`pending` although GitHub may have finished long ago. Such a cell is grey and carries the time
+of the reading, for example `pending 11:22`, and the details line says so. Refresh and Fetch all
+read those builds again, so the column catches up. A build draupnir follows keeps its colour,
+because the wait keeps it current.
+
 **Open a build.** The Build column looks like a button in the colour of the state. Click it, or
 press `g` on the selected row, to open the build in the browser. draupnir opens the first failed
 job, else the first job that still runs, else the first job. The details line under the table

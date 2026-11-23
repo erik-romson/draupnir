@@ -75,7 +75,7 @@ in the [user guide](guide.md#concepts).
 
   | Action | Behaviour |
   |---|---|
-  | Fetch all / Refresh | Fetch every clone, or only read the state again |
+  | Fetch all / Refresh | Fetch every clone, or only read the state again. Both also read the build state again for every clone whose build draupnir last saw pending and does not follow |
   | Open IDE | Start the IDE in the clone |
   | cmux workspace | Go to the clone's own cmux workspace, or open it with the clone's terminal session as R27 says. Only shown in cmux |
   | Rebase on main | Refuse when tracked files are changed. Fetch, then rebase on `origin/<default>`. On a conflict, stop, leave the rebase in progress, list the files, and offer to open the IDE |
@@ -102,7 +102,8 @@ in the [user guide](guide.md#concepts).
   statuses (for example an external CI server that reports back to GitHub).
 - **R21.** Waiting ends when any job fails or all jobs succeed. When nothing has reported after a
   grace period, the result is "no build". There is an overall timeout. The build column updates
-  while waiting.
+  while waiting. A pending build that draupnir no longer waits for shows the time it was read,
+  because GitHub may have finished it since. Fetch all and Refresh read such a build again.
 
 ### Safety and robustness
 

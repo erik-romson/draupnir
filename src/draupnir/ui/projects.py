@@ -17,7 +17,7 @@ from textual.widget import Widget
 from textual.widgets import Button, DataTable, Static
 from textual.widgets.button import ButtonVariant
 
-from draupnir.github import BuildState
+from draupnir.github import PENDING, BuildState
 from draupnir.status import ProjectStatus
 
 
@@ -163,11 +163,24 @@ def _is_older_commit(status: ProjectStatus, build: BuildState) -> bool:
     return status.head is not None and build.sha != status.head
 
 
-def status_row(status: ProjectStatus, main_branch: str, build: BuildState | None) -> list[Text]:
+def _is_stale(build: BuildState, following: bool) -> bool:
+    """True for a pending build that nobody follows, so GitHub may have finished it since.
+
+    Every other state is the end of a build, and it does not change any more.
+    """
+    return build.state == PENDING and not following
+
+
+def status_row(
+    status: ProjectStatus,
+    main_branch: str,
+    build: BuildState | None,
+    following: bool = False,
+) -> list[Text]:
     """The cells of one table row, in the order of COLUMNS.
 
     build is the last build state the dashboard read for this clone, or None. It is kept in
-    memory only (Q12).
+    memory only (Q12). following is true while draupnir waits for this clone's build (D61).
     """
     if status.error:
         first_line = status.error.strip().splitlines()[0] if status.error.strip() else ""
@@ -218,9 +231,15 @@ def status_row(status: ProjectStatus, main_branch: str, build: BuildState | None
         label = build.state
         if _is_older_commit(status, build):
             label += " (older commit)"
+        stale = _is_stale(build, following)
+        if stale and build.read_at is not None:
+            # Nobody waits for this build, so the state is as old as the reading. The time
+            # says how old, because a build that ended an hour ago still says pending (D34).
+            label += f" {build.read_at:%H:%M}"
         if build.job_to_open() is not None:
             label += " ↗"
-        build_cell = Text(f" {label} ", style=_BUILD_STYLES.get(build.state, _OTHER_BUILD_STYLE))
+        style = _OTHER_BUILD_STYLE if stale else _BUILD_STYLES.get(build.state, _OTHER_BUILD_STYLE)
+        build_cell = Text(f" {label} ", style=style)
 
     return [Text(status.name), branch, vs_main, vs_upstream, changes, operation, build_cell]
 
@@ -248,11 +267,17 @@ def details_text(
         )
     if following:
         lines.append("draupnir is following this build. Stop waiting ends that.")
+    elif build is not None and _is_stale(build, following):
+        lines.append(
+            "draupnir is not following this build, so it shows the state it read. Refresh "
+            "reads it again."
+        )
     text = Text("\n".join(lines))
     if build is None:
         return text
     older = " (older commit)" if _is_older_commit(status, build) else ""
-    text.append(f"\nBuild of {build.sha[:10]}{older}: {build.summary()}")
+    read = f", read at {build.read_at:%H:%M}" if build.read_at is not None else ""
+    text.append(f"\nBuild of {build.sha[:10]}{older}{read}: {build.summary()}")
     for item in build.items[:DETAILS_JOBS]:
         text.append("\n  ")
         if item.has_web_page():
@@ -384,7 +409,12 @@ class ProjectsView(Widget):
 
         new_names = [status.name for status in self._statuses]
         rows = [
-            status_row(status, self.main_branch, self._builds.get(status.name))
+            status_row(
+                status,
+                self.main_branch,
+                self._builds.get(status.name),
+                status.name in self._following,
+            )
             for status in self._statuses
         ]
         if new_names == old_names and self.table.row_count == len(new_names):
@@ -407,9 +437,13 @@ class ProjectsView(Widget):
         self._update_buttons()
 
     def set_following(self, names: Collection[str]) -> None:
-        """Names the clones whose build draupnir follows in the background (D61)."""
+        """Names the clones whose build draupnir follows in the background (D61).
+
+        The rows are drawn again, because a pending build that nobody follows looks different
+        from one draupnir waits for (D34).
+        """
         self._following = frozenset(names)
-        self._update_details()
+        self.show_statuses(self._statuses, self._builds, self._busy)
 
     def selected_status(self) -> ProjectStatus | None:
         """The status of the selected row, or None when the table is empty."""

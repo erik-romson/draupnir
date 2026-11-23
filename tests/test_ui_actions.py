@@ -470,10 +470,16 @@ async def test_ui_stop_waiting_ends_the_action_and_keeps_the_last_state(env: Env
 
         assert app.watches == {}
         assert app.output.stop_button.disabled
-        # The column keeps the last state it saw. The build on GitHub was not touched: the fake
-        # gh was only asked to read, and the build there still runs.
-        assert _build_cell(app, "feature-stop") == "pending"
+        # The column keeps the last state it saw, with the time of the reading, because nobody
+        # follows the build any more (D63). The build on GitHub was not touched: the fake gh
+        # was only asked to read, and the build there still runs.
+        cell = _build_cell(app, "feature-stop")
+        assert cell.startswith("pending ")
+        read_at = app.builds["feature-stop"].read_at
+        assert read_at is not None
+        assert cell == f"pending {read_at:%H:%M}"
         assert app.builds["feature-stop"].state == "pending"
+        assert "draupnir is not following this build" in str(app.projects.details.content)
         assert all(call.args[0] == "api" for call in env.gh.calls())
         lines = _output_lines(app)
         assert "feature-stop: stopped following the build. It keeps running on GitHub." in lines
@@ -483,6 +489,61 @@ async def test_ui_stop_waiting_ends_the_action_and_keeps_the_last_state(env: Env
         await pilot.click("#build-status")
         await settle(app, pilot)
         assert "=== Done: Build status of feature-stop" in _output_lines(app)
+
+
+async def test_ui_refresh_reads_a_pending_build_that_nobody_follows_again(env: Env) -> None:
+    """A build that ended after the wait stopped must not keep saying pending (D63)."""
+    _, log = logger()
+    folder = new_clone(env.ws(), "feature/stale", None, log)
+    sha = commit(folder, "feature.txt", "feature work\n", "add feature file")
+    env.gh.set_build(sha, [Poll(check_runs=[running("build")])])
+
+    app = DraupnirApp(env.ws())
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+        _select(app, "feature-stale")
+        await pilot.pause()
+
+        await pilot.click("#push-follow")
+        await wait_until(
+            pilot,
+            lambda: _build_cell(app, "feature-stale").startswith("pending"),
+            "the Build column shows the running build",
+        )
+        await pilot.click("#stop-waiting")
+        await settle(app, pilot)
+        assert app.watches == {}
+
+        # GitHub finishes the build while draupnir is not looking.
+        env.gh.set_build(sha, [Poll(check_runs=[CheckRun("build")])])
+        await pilot.click("#refresh")
+        await wait_until(
+            pilot,
+            lambda: _build_cell(app, "feature-stale") == "success",
+            "the Build column catches up with the build that ended",
+        )
+        await settle(app, pilot)
+
+        assert app.builds["feature-stale"].sha == sha
+        assert not app.rereading_builds
+        assert "The build of feature-stale at" in "\n".join(_output_lines(app))
+
+
+async def test_ui_refresh_reads_no_build_of_a_clone_without_one(env: Env) -> None:
+    """Refresh asks GitHub about nothing the user has not asked about (D63)."""
+    _, log = logger()
+    folder = new_clone(env.ws(), "feature/quiet", None, log)
+    commit(folder, "feature.txt", "feature work\n", "add feature file")
+
+    app = DraupnirApp(env.ws())
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+        _select(app, "feature-quiet")
+        await pilot.click("#refresh")
+        await settle(app, pilot)
+
+        assert app.builds == {}
+        assert env.gh.calls() == []
 
 
 async def test_a_click_on_the_build_cell_opens_the_failed_job(

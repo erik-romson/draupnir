@@ -255,6 +255,17 @@ def check_build(ws: Workspace, folder: Path, log: LogFn) -> BuildState:
     return state
 
 
+def recheck_build(ws: Workspace, folder: Path, sha: str) -> BuildState:
+    """Asks GitHub once for the build state of commit sha in folder, and says nothing.
+
+    The dashboard uses this on Refresh and after Fetch all, for a clone whose build it last
+    saw pending and does not follow (D34). It reads the commit the state belongs to, so a
+    state of an older commit stays a state of that commit.
+    """
+    require_gh(folder)
+    return build_state(folder, sha)
+
+
 def push_for_build(ws: Workspace, folder: Path, log: LogFn) -> str:
     """Pushes folder's branch for a build to follow, and returns the pushed commit.
 

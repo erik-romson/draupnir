@@ -29,7 +29,7 @@ from draupnir.cmux import (
 )
 from draupnir.config import CONFIG_FILE_NAME
 from draupnir.errors import OperationError, RebaseConflict
-from draupnir.github import CANCELLED, SUCCESS, BuildState, build_result_message
+from draupnir.github import CANCELLED, PENDING, SUCCESS, BuildState, build_result_message
 from draupnir.ide import editor_command, open_ide
 from draupnir.operations import (
     MERGED,
@@ -41,6 +41,7 @@ from draupnir.operations import (
     pr_build_and_merge,
     push_for_build,
     rebase_on_main,
+    recheck_build,
 )
 from draupnir.runner import LogFn
 from draupnir.setup import (
@@ -127,8 +128,13 @@ class DraupnirApp(App[None]):
         # The builds draupnir follows in the background, by folder name, with the event that
         # ends each wait. A followed build does not make the dashboard busy (D61).
         self.watches: dict[str, threading.Event] = {}
+        # The clone whose build the running action waits for, which is the pull request flow.
+        # Its build is followed too, so its Build cell is not an old reading (D63).
+        self.action_build_clone: str | None = None
         # True while a status read runs in a worker thread.
         self.reading = False
+        # True while the build states of the clones that nobody follows are read again (D63).
+        self.rereading_builds = False
         # The last line written into the cmux sidebar, so the same line is not written twice.
         self.sidebar_shows: SidebarStatus | None = None
         # The sidebar status is turned off after one failed write, so a cmux that refuses it
@@ -407,10 +413,19 @@ class DraupnirApp(App[None]):
     def _action_finished(self) -> None:
         self.busy = False
         self.running_title = None
+        self.action_build_clone = None
+        self.projects.set_following(self._following_names())
         self.output.end_action()
         self.projects.set_busy(False)
         self._update_stop_button()
         self.request_status_read()
+
+    def _following_names(self) -> set[str]:
+        """The clones whose build draupnir waits for: in the background, and in an action."""
+        names = set(self.watches)
+        if self.action_build_clone is not None:
+            names.add(self.action_build_clone)
+        return names
 
     def _update_stop_button(self) -> None:
         """Enables "Stop waiting" while an action runs or a build is followed (D61)."""
@@ -495,7 +510,7 @@ class DraupnirApp(App[None]):
         return True
 
     def action_refresh_status(self) -> None:
-        """Reads the status of every clone again, without a fetch."""
+        """Reads the status of every clone again, without a fetch, and the pending builds."""
         if self.busy:
             self.notify(
                 f'The status is read again when "{self.running_title}" ends.',
@@ -503,6 +518,7 @@ class DraupnirApp(App[None]):
             )
             return
         self.request_status_read()
+        self.reread_pending_builds()
 
     def action_fetch_all(self) -> None:
         ws = self.ws
@@ -510,7 +526,10 @@ class DraupnirApp(App[None]):
         def operation(log: LogFn, _cancel: threading.Event) -> None:
             fetch_all(ws, log)
 
-        self.start(FETCH_ALL_TITLE, operation)
+        def on_success(_result: object) -> None:
+            self.reread_pending_builds()
+
+        self.start(FETCH_ALL_TITLE, operation, on_success=on_success)
 
     def action_open_branch(self) -> None:
         """Lets the user find a branch on GitHub by name, and opens it as a new clone."""
@@ -719,6 +738,71 @@ class DraupnirApp(App[None]):
 
         return record
 
+    def reread_pending_builds(self) -> None:
+        """Reads the build state again for every clone whose build it last saw pending (D63).
+
+        A build draupnir follows has a wait of its own, so it is left alone. Only a clone the
+        dashboard already knows a build of is read, so Refresh never asks GitHub about a clone
+        the user has not asked about. The read only reads, so it does not make the dashboard
+        busy, and the Build column catches up with a build that has ended since.
+        """
+        if self.rereading_builds:
+            return
+        folders = {status.name: status.folder for status in self.statuses}
+        following = self._following_names()
+        pending = [
+            (name, folders[name], build.sha)
+            for name, build in self.builds.items()
+            if build.state == PENDING and name not in following and name in folders
+        ]
+        if not pending:
+            return
+        self.rereading_builds = True
+        self._read_pending_builds(pending)
+
+    @work(thread=True, group="build-reread", exit_on_error=False)
+    def _read_pending_builds(self, pending: list[tuple[str, Path, str]]) -> None:
+        """Reads the build state of every clone in pending, one after the other."""
+        ws = self.ws
+        try:
+            for name, folder, sha in pending:
+                try:
+                    state = recheck_build(ws, folder, sha)
+                except OperationError as exc:
+                    self._call_ui(self._build_reread_failed, name, str(exc))
+                    continue
+                except Exception:
+                    self._call_ui(self._build_reread_failed, name, traceback.format_exc())
+                    continue
+                self._call_ui(self._record_reread_build, name, state)
+        finally:
+            self._call_ui(self._build_reread_done)
+
+    def _record_reread_build(self, name: str, state: BuildState) -> None:
+        """Shows a build state that Refresh read, and says so when the build has ended."""
+        if name in self._following_names():
+            # A wait started while the read ran. That wait owns the Build column now (D61).
+            return
+        self.builds[name] = state
+        self.projects.show_statuses(self.statuses, self.builds, self.busy)
+        self.publish_sidebar_status()
+        if state.state != PENDING:
+            self.output.write_line(
+                build_result_message(name, state),
+                "bold green" if state.state == SUCCESS else "yellow",
+            )
+
+    def _build_reread_failed(self, name: str, message: str) -> None:
+        """Says in the output that one build could not be read again, without a notification.
+
+        The user asked for a refresh and not for this build, so a failure is a line and not a
+        dialog. The Build column keeps the state it had.
+        """
+        self.output.write_line(f"{name}: {message}", "yellow")
+
+    def _build_reread_done(self) -> None:
+        self.rereading_builds = False
+
     def action_push_and_follow(self) -> None:
         """Pushes the selected clone, then follows the build of the pushed commit (R17, R21).
 
@@ -754,7 +838,7 @@ class DraupnirApp(App[None]):
             old.set()
         cancel = threading.Event()
         self.watches[name] = cancel
-        self.projects.set_following(self.watches.keys())
+        self.projects.set_following(self._following_names())
         self._update_stop_button()
         self.output.write_line(f"{name}: following the build of commit {sha[:10]}.", "bold")
         self._watch_build(folder, name, sha, cancel)
@@ -840,7 +924,7 @@ class DraupnirApp(App[None]):
         if not self._is_current_watch(name, cancel):
             return
         del self.watches[name]
-        self.projects.set_following(self.watches.keys())
+        self.projects.set_following(self._following_names())
         self._update_stop_button()
 
     def action_build_status(self) -> None:
@@ -930,7 +1014,10 @@ class DraupnirApp(App[None]):
         def confirmed(yes: bool | None) -> None:
             if not yes:
                 return
-            self.start(f"Pull request for {branch}", operation, on_success=on_success)
+            if self.start(f"Pull request for {branch}", operation, on_success=on_success):
+                # The flow waits for the build itself, so the Build column is kept current.
+                self.action_build_clone = name
+                self.projects.set_following(self._following_names())
 
         self.push_screen(
             ConfirmScreen(

@@ -2,21 +2,24 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 from conftest import Env
 from helpers import commit, logger, push_from_other_clone, settle, sh, wait_until
+from rich.text import Text
 from textual.widgets import TabbedContent
 
 import draupnir.ui.app as app_module
 from draupnir import runner
 from draupnir.errors import OperationError
+from draupnir.github import PENDING, SUCCESS, BuildItem, BuildState
 from draupnir.runner import LogFn, Result, git
 from draupnir.setup import new_clone
 from draupnir.status import ProjectStatus
 from draupnir.ui.app import DraupnirApp
-from draupnir.ui.projects import ACTION_BUTTONS
+from draupnir.ui.projects import ACTION_BUTTONS, COLUMNS, details_text, status_row
 from draupnir.workspace import Workspace
 
 SIZE = (160, 50)
@@ -518,3 +521,70 @@ async def test_timer_does_not_read_while_an_action_runs(
         await settle(app, pilot)
         # The status is read again after the action.
         assert len(reads) > reads_before
+
+
+HEAD_SHA = "a" * 40
+
+
+def _clean_status(name: str = "feature-a") -> ProjectStatus:
+    """A clean clone on a feature branch, for the tests of one table row."""
+    return ProjectStatus(
+        folder=Path("/workspace") / name,
+        branch=f"feature/{name}",
+        ahead_main=1,
+        behind_main=0,
+        upstream=f"origin/feature/{name}",
+        upstream_gone=False,
+        ahead_upstream=0,
+        behind_upstream=0,
+        changed=0,
+        untracked=0,
+        operation=None,
+        head=HEAD_SHA,
+    )
+
+
+def _build_cell_of(build: BuildState, following: bool) -> Text:
+    """The Build cell of a clean clone whose build is build."""
+    row = status_row(_clean_status(), "main", build, following)
+    return row[COLUMNS.index(("build", "Build"))]
+
+
+def test_a_pending_build_that_nobody_follows_shows_when_it_was_read() -> None:
+    """The state is as old as the reading, so the cell says so instead of looking live (D63)."""
+    read_at = datetime(2026, 10, 22, 11, 22)
+    build = BuildState(HEAD_SHA, PENDING, (BuildItem("test", PENDING, ""),), read_at)
+
+    followed = _build_cell_of(build, following=True)
+    alone = _build_cell_of(build, following=False)
+
+    assert followed.plain.strip() == "pending"
+    assert alone.plain.strip() == "pending 11:22"
+    # The colour differs too, so a state nobody keeps up to date does not look like a wait.
+    assert alone.style != followed.style
+
+
+def test_a_build_that_ended_looks_the_same_whether_it_is_followed_or_not() -> None:
+    """Only a pending build can go old. Every other state is the end of a build (D63)."""
+    read_at = datetime(2026, 10, 22, 11, 22)
+    build = BuildState(HEAD_SHA, SUCCESS, (BuildItem("test", SUCCESS, ""),), read_at)
+
+    followed = _build_cell_of(build, following=True)
+    alone = _build_cell_of(build, following=False)
+
+    assert alone.plain.strip() == "success"
+    assert alone.style == followed.style
+
+
+def test_the_details_line_says_when_a_build_was_read_and_who_waits_for_it() -> None:
+    read_at = datetime(2026, 10, 22, 11, 22)
+    build = BuildState(HEAD_SHA, PENDING, (BuildItem("test", PENDING, ""),), read_at)
+    status = _clean_status()
+
+    alone = str(details_text(status, build, following=False))
+    assert "read at 11:22: pending (1 pending)" in alone
+    assert "draupnir is not following this build" in alone
+
+    followed = str(details_text(status, build, following=True))
+    assert "draupnir is following this build." in followed
+    assert "draupnir is not following this build" not in followed
