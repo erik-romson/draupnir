@@ -27,12 +27,14 @@ from draupnir.cmux import (
     clear_sidebar_status,
     close_session,
     cmux_command,
+    dashboard_resume_argv,
     ensure_session,
     find_clone_workspace,
     open_clone_workspace_for_user,
     read_session,
     runs_in_session,
     same_folder,
+    save_dashboard_resume,
     session_environment,
     session_name,
     session_programs,
@@ -1561,3 +1563,104 @@ def test_the_w_key_opens_no_workspace_when_the_session_belongs_to_another_folder
 
     assert str(raised.value).startswith("The terminal session shop-feature-a belongs to ")
     assert _verbs(calls) == [["local-tmux", "list"]]
+
+
+# ----- The command that brings the dashboard back -------------------------------------------
+
+
+def _in_dashboard_tab(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CMUX_WORKSPACE_ID", "workspace-1")
+    monkeypatch.setenv("CMUX_SURFACE_ID", "surface-1")
+
+
+def _saved(calls: Path) -> list[list[str]]:
+    return [call for call in cmux_calls(calls) if call[:3] == ["surface", "resume", "set"]]
+
+
+def test_the_dashboard_saves_its_command_in_a_tab_without_one(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _in_dashboard_tab(monkeypatch)
+    calls = write_stub_cmux(env.bin)
+    _, log = logger()
+
+    assert save_dashboard_resume(env.root, log) == "saved"
+
+    [saved] = _saved(calls)
+    assert saved[saved.index("--workspace") + 1] == "workspace-1"
+    assert saved[saved.index("--surface") + 1] == "surface-1"
+    assert saved[saved.index("--cwd") + 1] == str(env.root)
+    assert saved[saved.index("--kind") + 1] == "draupnir"
+    assert saved[saved.index("--") + 1 :] == dashboard_resume_argv()
+
+
+def test_the_dashboard_keeps_a_command_that_already_starts_it(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A command saved by hand, with its own environment, stays as it is."""
+    _in_dashboard_tab(monkeypatch)
+    own = f"export DRAUPNIR_EDITOR=micro; cd {env.root} && uv run --project /checkout draupnir"
+    binding = {"resume_binding": {"command": own, "cwd": str(env.root)}}
+    calls = write_stub_cmux(env.bin, bindings={"surface-1": binding})
+    _, log = logger()
+
+    assert save_dashboard_resume(env.root, log) == "kept"
+    assert _saved(calls) == []
+
+
+def test_the_dashboard_replaces_the_command_of_an_earlier_program(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tab ran Claude Code before, and now it shows the dashboard."""
+    _in_dashboard_tab(monkeypatch)
+    earlier = {
+        "resume_binding": {
+            "launch_command": {"arguments": ["claude", "--resume", "id-1"]},
+            "cwd": str(env.root),
+        }
+    }
+    calls = write_stub_cmux(env.bin, bindings={"surface-1": earlier})
+    _, log = logger()
+
+    assert save_dashboard_resume(env.root, log) == "saved"
+    assert len(_saved(calls)) == 1
+
+
+def test_the_dashboard_replaces_a_command_for_another_workspace(
+    env: Env, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _in_dashboard_tab(monkeypatch)
+    other = {"resume_binding": {"command": "uv run draupnir", "cwd": str(tmp_path)}}
+    calls = write_stub_cmux(env.bin, bindings={"surface-1": other})
+    _, log = logger()
+
+    assert save_dashboard_resume(env.root, log) == "saved"
+    assert len(_saved(calls)) == 1
+
+
+def test_the_dashboard_saves_nothing_inside_tmux(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The CMUX_ variables in a tmux pane name the tab that started the session."""
+    _in_dashboard_tab(monkeypatch)
+    monkeypatch.setenv("TMUX", "/tmp/tmux.sock,1,0")
+    calls = write_stub_cmux(env.bin)
+    _, log = logger()
+
+    assert save_dashboard_resume(env.root, log) == "skipped"
+    assert not calls.exists() or cmux_calls(calls) == []
+
+
+def test_the_dashboard_says_when_cmux_cannot_save_its_command(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _in_dashboard_tab(monkeypatch)
+    write_stub_cmux(env.bin, fail=["surface resume set"])
+    _, log = logger()
+
+    with pytest.raises(OperationError):
+        save_dashboard_resume(env.root, log)
+
+
+def test_a_dashboard_from_this_checkout_restarts_with_uv() -> None:
+    checkout = Path(__file__).resolve().parent.parent
+
+    assert dashboard_resume_argv() == ["uv", "run", "--project", str(checkout), "draupnir"]

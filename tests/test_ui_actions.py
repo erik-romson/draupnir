@@ -1099,3 +1099,57 @@ async def test_ui_stops_writing_the_sidebar_status_after_cmux_refuses_it(
         text = " ".join(_output_lines(app))
         assert "cmux refused the status of this workspace: no workspace with that id." in text
         assert "draupnir does not write the status again." in text
+
+
+# ----- The command that brings the dashboard back -------------------------------------------
+
+
+def _resume_sets(calls: Path) -> list[list[str]]:
+    if not calls.exists():
+        return []
+    return [call for call in cmux_calls(calls) if call[:3] == ["surface", "resume", "set"]]
+
+
+async def test_ui_saves_the_command_of_the_dashboard_in_its_cmux_tab(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = write_stub_cmux(env.bin)
+    monkeypatch.setenv("CMUX_WORKSPACE_ID", "workspace-1")
+    monkeypatch.setenv("CMUX_SURFACE_ID", "surface-1")
+
+    app = DraupnirApp(env.ws())
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+
+        [saved] = _resume_sets(calls)
+        assert saved[saved.index("--cwd") + 1] == str(env.root)
+
+
+async def test_ui_saves_no_command_with_resume_dashboard_off(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    append_config(env.root, "\n[cmux]\nresume-dashboard = false\n")
+    calls = write_stub_cmux(env.bin)
+    monkeypatch.setenv("CMUX_WORKSPACE_ID", "workspace-1")
+    monkeypatch.setenv("CMUX_SURFACE_ID", "surface-1")
+
+    app = DraupnirApp(env.ws())
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+
+        assert _resume_sets(calls) == []
+
+
+async def test_ui_says_when_cmux_cannot_save_the_command_of_the_dashboard(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_stub_cmux(env.bin, fail=["surface resume set"])
+    monkeypatch.setenv("CMUX_WORKSPACE_ID", "workspace-1")
+    monkeypatch.setenv("CMUX_SURFACE_ID", "surface-1")
+
+    app = DraupnirApp(env.ws())
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+
+        text = " ".join(_output_lines(app))
+        assert "cmux could not save the command that brings this dashboard back" in text

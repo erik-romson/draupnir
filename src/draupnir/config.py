@@ -65,6 +65,8 @@ class CmuxConfig:
     session: bool = True
     # Inside cmux, a cmux workspace for every new clone.
     clone_workspace: bool = True
+    # Inside cmux, the dashboard saves the command that starts it again in its own tab.
+    resume_dashboard: bool = True
 
 
 @dataclass(frozen=True)
@@ -258,10 +260,11 @@ def _load_ide(data: dict[str, Any]) -> IdeConfig:
 
 
 def _load_cmux(data: dict[str, Any]) -> CmuxConfig:
-    _check_keys("cmux", data, ["session", "clone-workspace"])
+    _check_keys("cmux", data, ["session", "clone-workspace", "resume-dashboard"])
     return CmuxConfig(
         session=_bool("cmux", "session", data, True),
         clone_workspace=_bool("cmux", "clone-workspace", data, True),
+        resume_dashboard=_bool("cmux", "resume-dashboard", data, True),
     )
 
 

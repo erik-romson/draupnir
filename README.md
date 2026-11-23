@@ -139,30 +139,40 @@ quits.
 
 Set `cmux-status = false` under `[ui]` in `draupnir.toml` to turn it off.
 
+#### The order of the sidebar
+
+draupnir does not sort the sidebar. It only places a new clone workspace in the dashboard's
+group, right after the dashboard. cmux decides the rest of the order.
+
+cmux keeps the sidebar in the order you leave it, with one exception. When a workspace gets a
+notification, cmux moves it to the top of its group, just below the group's header. It also moves
+the whole group to the top of the sidebar. A Claude Code session sends a notification each time it
+finishes or waits for input, so the groups change place often.
+
+To keep a group in place, pin it with `cmux workspace-group pin <group>`. Pinned groups stay in a
+section of their own above the others. To stop the moves completely, turn off Reorder on
+Notification in the settings of cmux, or set `"reorderOnNotification": false` under `app` in
+`~/.config/cmux/cmux.json`.
+
 ### Restart the dashboards after cmux relaunches
 
-cmux restores its tabs after an update or a crash, but it does not start a dashboard again. A
-command that was saved from the command line stays manual, because only a choice made in the cmux
-window can let cmux run it on its own. So you save the command once for each dashboard, and you
-run one script after cmux relaunches.
+cmux restores its tabs after an update, a crash or a quit, but it does not start a dashboard
+again. A command that was saved from the command line stays manual, because only a choice made in
+the cmux window can let cmux run it on its own. So draupnir saves the command for each dashboard,
+and a script types it into the tab after cmux relaunches.
 
-#### Save the command
+#### The dashboard saves its command
 
-Go to the tab where the dashboard runs. Quit the dashboard with `q`, so that you have a shell
-prompt. Then change into the workspace the dashboard watches, and save the command there:
+When the dashboard starts in a cmux tab, it saves the command that starts it again for that tab,
+with `cmux surface resume set`. The folder of the command is the workspace root. A dashboard that
+runs from a source checkout saves `uv run --project [checkout] draupnir`. An installed one saves
+the path of its `draupnir` command. A tab whose saved command already starts draupnir in the same
+workspace keeps that command, so a command that you saved by hand, with its own environment,
+stays. A dashboard that runs inside a tmux session saves nothing.
 
-```
-cd [path to workspace]
-cmux surface resume set -- uv run --project [path to local checkout] draupnir
-```
-
-cmux writes the command, the tab and the current folder into its own config file. Start the
-dashboard again afterwards. The folder has to be a draupnir workspace, so it needs `draupnir.toml`
-and `main/` next to each other. Run `draupnir init` there first when it does not. A dashboard that
-starts anywhere else prints that it found no workspace and quits at once.
-
-Save the command in one tab for each workspace. Two tabs that carry the same command start two
-dashboards on the same clones, which is confusing and doubles the git reads.
+Set `resume-dashboard = false` under `[cmux]` in `draupnir.toml` to turn it off. When you no
+longer want a dashboard in a tab, quit it and run `cmux surface resume clear` in the tab. Two tabs
+that run a dashboard on the same workspace both come back, so close the one you do not need.
 
 Three commands show and change what cmux saved for the tab you are in:
 
@@ -172,9 +182,24 @@ cmux surface resume set --cwd [path] -- uv run --project [checkout] draupnir
 cmux surface resume clear                # the tab starts nothing again
 ```
 
-#### Restart the dashboards
+#### Restart them after each relaunch
 
-After cmux relaunches, run the script from the checkout:
+Add this line to `~/.zshrc`, with the path of your draupnir checkout:
+
+```
+[[ -n $CMUX_SOCKET_PATH && -z $TMUX ]] && ([path to checkout]/bin/cmux-resume --once &>/dev/null &)
+```
+
+Every new terminal in cmux then runs the script in the background, and the script does its work
+only for the first terminal after cmux launched. cmux makes its socket again at each launch, so
+the script names the launch after the socket, and keeps a marker in `~/.cache/draupnir/`. It
+waits 3 seconds, so cmux has restored every tab, and writes its lines to
+`~/.cache/draupnir/cmux-resume.log`.
+
+The first time after you add the line, the script also runs for the cmux that already runs. It
+then starts a dashboard in every idle tab that has a saved dashboard command.
+
+You can also run the script by hand from the checkout:
 
 ```
 bin/cmux-resume
@@ -183,8 +208,9 @@ bin/cmux-resume
 It prints one line for each saved command. `start` means that it typed the command into the tab.
 `busy` means that the tab already runs something, so the script left it alone. A tab that runs a
 tmux client is always busy. `missing` means that the tab is gone. `gone` means that the folder of
-the saved command no longer exists, so the script typed nothing. The script never types into a tab that runs a program, and it leaves the agent
-sessions to cmux, which restarts those itself.
+the saved command no longer exists, so the script typed nothing. The script never types into a
+tab that runs a program, and it leaves the agent sessions to cmux, which restarts those itself.
+The tab of a clone gets its attach line the same way, so it joins the clone's session again.
 
 | Option | What it does |
 |---|---|
@@ -192,6 +218,9 @@ sessions to cmux, which restarts those itself.
 | `--match <text>` | Only saved commands whose command line contains the text |
 | `--open-missing` | Opens a new workspace for a saved command whose tab is gone |
 | `--config <file>` | Reads another cmux config file |
+| `--once` | Runs once for each cmux launch, waits first, and writes the lines to the log |
+| `--delay <seconds>` | How long `--once` waits first. The default is 3 |
+| `--state-dir <folder>` | Where `--once` keeps its marker and its log |
 
 ## Commands
 

@@ -24,11 +24,19 @@ cat "$STUB_DIR/ps.txt"
 
 
 def run_resume(
-    tmp_path: Path, ps_rows: str, saved_cwd: Path, bound_cwd: Path, *flags: str
+    tmp_path: Path,
+    ps_rows: str,
+    saved_cwd: Path,
+    bound_cwd: Path,
+    *flags: str,
+    env: dict[str, str] | None = None,
 ) -> tuple[str, list[str]]:
-    """Runs the script, and returns its output and the lines the stub cmux logged."""
+    """Runs the script, and returns its output and the lines the stub cmux logged.
+
+    env adds variables to the small environment the script gets.
+    """
     stubs = tmp_path / "stubs"
-    stubs.mkdir()
+    stubs.mkdir(parents=True)
     write_executable(stubs / "cmux", _STUB_CMUX)
     write_executable(stubs / "ps", _STUB_PS)
     tree = {
@@ -77,7 +85,7 @@ def run_resume(
         text=True,
         timeout=60,
         check=False,
-        env={"PATH": f"{stubs}:/usr/bin:/bin", "STUB_DIR": str(stubs)},
+        env={"PATH": f"{stubs}:/usr/bin:/bin", "STUB_DIR": str(stubs), **(env or {})},
     )
     assert result.returncode == 0, result.stderr
     log = stubs / "cmux.log"
@@ -136,3 +144,61 @@ def test_a_saved_command_whose_folder_is_gone_gets_nothing(tmp_path: Path) -> No
 
     assert output == f"gone     {gone} (the folder does not exist)\n"
     assert not [line for line in log if line.startswith(("send", "new-workspace"))]
+
+
+def _run_once(tmp_path: Path, run: str, folder: Path, socket: Path) -> tuple[str, list[str]]:
+    """Runs the script with --once, as a new shell would, against a fake socket of cmux."""
+    return run_resume(
+        tmp_path / run,
+        "100 1 Ss+ -zsh\n",
+        folder,
+        folder,
+        "--once",
+        "--delay",
+        "0",
+        "--state-dir",
+        str(tmp_path / "state"),
+        env={"CMUX_SOCKET_PATH": str(socket)},
+    )
+
+
+def test_once_starts_the_saved_commands_once_for_each_cmux_launch(tmp_path: Path) -> None:
+    folder = tmp_path / "shop"
+    folder.mkdir()
+    socket = tmp_path / "cmux.sock"
+    socket.write_text("")
+
+    output, first = _run_once(tmp_path, "first", folder, socket)
+    _, second = _run_once(tmp_path, "second", folder, socket)
+
+    assert output == ""
+    log = (tmp_path / "state" / "cmux-resume.log").read_text()
+    assert log.startswith("start    ")
+    assert [line for line in first if line.startswith("send")]
+    assert second == []
+
+
+def test_once_runs_again_after_cmux_made_its_socket_again(tmp_path: Path) -> None:
+    folder = tmp_path / "shop"
+    folder.mkdir()
+    socket = tmp_path / "cmux.sock"
+    socket.write_text("")
+    _run_once(tmp_path, "first", folder, socket)
+    keep = tmp_path / "keep.sock"
+    socket.rename(keep)
+    socket.write_text("")
+
+    _, again = _run_once(tmp_path, "again", folder, socket)
+
+    assert [line for line in again if line.startswith("send")]
+    assert len(list((tmp_path / "state").glob("cmux-launch-*"))) == 1
+
+
+def test_once_outside_cmux_does_nothing(tmp_path: Path) -> None:
+    folder = tmp_path / "shop"
+    folder.mkdir()
+
+    _, log = _run_once(tmp_path, "first", folder, tmp_path / "no-socket")
+
+    assert log == []
+    assert not (tmp_path / "state").exists()

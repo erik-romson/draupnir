@@ -6,6 +6,11 @@ file. A command that was saved from the command line stays manual, so cmux does 
 it relaunches. This script reads that list. It then finds the terminals that cmux bound to one of
 those commands, and types the command into each of them that sits idle at a shell prompt. A
 terminal that runs anything else is left alone.
+
+With --once, the script runs once for each launch of cmux, and the shell startup file can call it
+for every new terminal (D64). cmux makes its socket again when it launches, so the inode and the
+birth time of the socket name the launch. The first run after a launch leaves a marker under
+~/.cache/draupnir/, and every later run for the same launch sees it and stops at once.
 """
 
 import argparse
@@ -15,12 +20,21 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 DEFAULT_CONFIG = Path.home() / ".config" / "cmux" / "cmux.json"
+DEFAULT_STATE_DIR = Path.home() / ".cache" / "draupnir"
 TIMEOUT_SECONDS = 15
+
+# The marker of a handled launch is this prefix with the inode and birth time of the socket.
+LAUNCH_PREFIX = "cmux-launch-"
+LOG_NAME = "cmux-resume.log"
+
+# With --once, the script waits this long first, so cmux has restored every tab.
+ONCE_DELAY_SECONDS = 3.0
 
 
 @dataclass(frozen=True)
@@ -50,7 +64,29 @@ def main() -> int:
         help="open a new workspace for a command that has no terminal",
     )
     parser.add_argument("--dry-run", action="store_true", help="print what would happen")
+    parser.add_argument(
+        "--once",
+        action="store_true",
+        help="run once for each cmux launch, quietly, and write the lines to a log file",
+    )
+    parser.add_argument(
+        "--state-dir",
+        type=Path,
+        default=DEFAULT_STATE_DIR,
+        help="where --once keeps its marker and its log",
+    )
+    parser.add_argument(
+        "--delay", type=float, default=ONCE_DELAY_SECONDS, help="seconds --once waits first"
+    )
     args = parser.parse_args()
+
+    if args.once:
+        if not claim_launch(args.state_dir):
+            return 0
+        time.sleep(args.delay)
+        log = (args.state_dir / LOG_NAME).open("w", encoding="utf-8", buffering=1)
+        sys.stdout = log
+        sys.stderr = log
 
     commands = read_resume_commands(args.config)
     if args.match:
@@ -90,6 +126,44 @@ def main() -> int:
         else:
             print(f"missing  {command.cwd} has no terminal. Use --open-missing to open one.")
     return 0
+
+
+def launch_key() -> str | None:
+    """Names the running cmux launch, or None outside cmux.
+
+    cmux makes its socket again when it launches, so the inode and the birth time of the socket
+    change with each launch and stay the same while cmux runs.
+    """
+    socket = os.environ.get("CMUX_SOCKET_PATH")
+    if not socket:
+        return None
+    try:
+        stat = os.stat(socket)
+    except OSError:
+        return None
+    born = getattr(stat, "st_birthtime", stat.st_ctime)
+    return f"{stat.st_ino}-{int(born)}"
+
+
+def claim_launch(state_dir: Path) -> bool:
+    """Says whether this is the first run since cmux launched, and marks the launch as handled.
+
+    The marker is made with O_EXCL, so of two shells that start at the same time, only one
+    claims the launch. The markers of earlier launches are deleted.
+    """
+    key = launch_key()
+    if key is None:
+        return False
+    state_dir.mkdir(parents=True, exist_ok=True)
+    marker = state_dir / f"{LAUNCH_PREFIX}{key}"
+    try:
+        os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except FileExistsError:
+        return False
+    for old in state_dir.glob(f"{LAUNCH_PREFIX}*"):
+        if old != marker:
+            old.unlink(missing_ok=True)
+    return True
 
 
 def read_resume_commands(config: Path) -> list[ResumeCommand]:

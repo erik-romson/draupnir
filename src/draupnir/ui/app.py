@@ -23,6 +23,7 @@ from draupnir.cmux import (
     in_cmux,
     open_clone_terminal,
     open_clone_workspace_for_user,
+    save_dashboard_resume,
     session_note,
     set_sidebar_status,
     sidebar_status,
@@ -181,6 +182,8 @@ class DraupnirApp(App[None]):
         else:
             self.projects.table.focus()
         self.request_status_read()
+        if in_cmux() and self.ws.config.cmux.resume_dashboard:
+            self._save_dashboard_resume()
         seconds = self.ws.config.ui.refresh_seconds
         if seconds > 0:
             self.set_interval(seconds, self.refresh_on_timer, name="refresh-status")
@@ -296,6 +299,27 @@ class DraupnirApp(App[None]):
             "in draupnir.toml to turn it off for good.",
             "yellow",
         )
+
+    # ----- The command that brings the dashboard back -----------------------------------
+
+    @work(thread=True, group="dashboard-resume", exit_on_error=False)
+    def _save_dashboard_resume(self) -> None:
+        """Saves the command of this dashboard in its cmux tab, for bin/cmux-resume (D64).
+
+        It runs once, when the dashboard starts. A failure says so in the output area, because
+        cmux will then not bring the dashboard back after a relaunch.
+        """
+        try:
+            save_dashboard_resume(self.ws.root, lambda _line: None)
+        except OperationError as exc:
+            reason = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
+            self._call_ui(
+                self.output.write_line,
+                "cmux could not save the command that brings this dashboard back after cmux "
+                "relaunches. Set cmux.resume-dashboard to false in draupnir.toml to stop "
+                f"trying. {reason}".rstrip(),
+                "yellow",
+            )
 
     # ----- Running actions ------------------------------------------------------------
 

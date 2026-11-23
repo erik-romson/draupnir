@@ -34,6 +34,7 @@ def test_empty_config_gives_defaults(tmp_path: Path) -> None:
     assert config.ide.python is None
     assert config.cmux.session is True
     assert config.cmux.clone_workspace is True
+    assert config.cmux.resume_dashboard is True
 
 
 def test_config_reads_every_section(tmp_path: Path) -> None:
@@ -72,6 +73,7 @@ python = "pycharm-custom"
 [cmux]
 session = false
 clone-workspace = false
+resume-dashboard = false
 """,
     )
 
@@ -96,6 +98,7 @@ clone-workspace = false
     assert config.ide.python == "pycharm-custom"
     assert config.cmux.session is False
     assert config.cmux.clone_workspace is False
+    assert config.cmux.resume_dashboard is False
 
 
 def test_config_rejects_an_unknown_key_with_its_name(tmp_path: Path) -> None:
@@ -140,7 +143,7 @@ def test_config_rejects_an_unknown_cmux_key_and_lists_the_known_keys(tmp_path: P
 
     message = str(exc_info.value)
     assert "cmux.colour" in message
-    assert "session and clone-workspace" in message
+    assert "session, clone-workspace and resume-dashboard" in message
 
 
 def test_config_rejects_an_unknown_section_and_lists_the_known_sections(tmp_path: Path) -> None:

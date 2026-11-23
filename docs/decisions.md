@@ -452,3 +452,15 @@ window can make it restart on its own, and cmux signs that choice with a key in 
 `bin/cmux-resume` reads the saved commands from the cmux config and types each one into the
 terminals that cmux bound to it. It skips a terminal that runs something, and it matches terminals
 by their binding rather than by folder, because many shells share a folder. D57 added two guards.
+
+**D64. The dashboard saves its own command, and the shell runs the script once per launch.**
+Saving the command by hand for each dashboard was easy to forget, so dashboards came back
+missing. The dashboard now saves its command when it starts in a cmux tab. It keeps a saved
+command that already starts draupnir in the same workspace, because the user may have saved one
+with its own environment, and replaces any other, because the tab now shows the dashboard. It does
+nothing inside tmux, because a tmux pane carries the CMUX_ variables of the tab that started the
+session. Nothing clears the command when the dashboard quits, because a cmux quit also ends the
+dashboard, and the command is needed exactly then. `bin/cmux-resume --once` runs from the shell
+startup file, so a relaunch needs nothing by hand. The script names a launch after the inode and
+birth time of the cmux socket, which cmux makes again at each launch. It claims the launch with a
+marker file that it creates with O_EXCL, so only one of many new shells does the work.

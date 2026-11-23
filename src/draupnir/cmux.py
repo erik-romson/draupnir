@@ -36,6 +36,9 @@ from draupnir.status import ProjectStatus
 # cmux sets this variable in every terminal it starts.
 _CMUX_VARIABLE = "CMUX_WORKSPACE_ID"
 
+# cmux sets this variable to the tab of the terminal it starts.
+_SURFACE_VARIABLE = "CMUX_SURFACE_ID"
+
 # cmux sets this variable to the path of its own command line tool.
 _CLI_VARIABLE = "CMUX_BUNDLED_CLI_PATH"
 
@@ -667,6 +670,70 @@ def show_clone_workspace(
         log(_first_line(str(exc)))
     _add_todo_pane_or_log(created, folder, log)
     return "opened"
+
+
+# ----- The tab of the dashboard -------------------------------------------------------------
+
+# What save_dashboard_resume did with the saved command of the dashboard's tab.
+DashboardResume = Literal["saved", "kept", "skipped"]
+
+
+def dashboard_resume_argv() -> list[str]:
+    """The command that starts the dashboard again, as cmux saves it for the dashboard's tab.
+
+    A draupnir that runs from a source checkout gets `uv run --project <checkout> draupnir`, so
+    a restart runs the code of that checkout, as it did before. An installed draupnir gets the
+    path of its command, or `draupnir` when that is not on the PATH.
+    """
+    checkout = Path(__file__).resolve().parents[2]
+    if (checkout / "pyproject.toml").is_file() and (checkout / "src" / "draupnir").is_dir():
+        return ["uv", "run", "--project", str(checkout), "draupnir"]
+    return [shutil.which("draupnir") or "draupnir"]
+
+
+def _starts_draupnir(arguments: list[str]) -> bool:
+    return any(Path(argument).name == "draupnir" for argument in arguments)
+
+
+def save_dashboard_resume(root: Path, log: LogFn) -> DashboardResume:
+    """Saves the command that starts the dashboard of root in the cmux tab it runs in (D64).
+
+    bin/cmux-resume types that command into the tab after cmux relaunches. A tab whose saved
+    command already starts draupnir in root keeps that command, so a command that the user saved
+    by hand, with its own environment, stays. Any other saved command is replaced, because the
+    tab now shows the dashboard. Outside cmux it does nothing, and inside tmux as well, because
+    the CMUX_ variables in a tmux session name the tab that started the session.
+
+    Raises OperationError when cmux cannot read or save the command.
+    """
+    workspace = os.environ.get(_CMUX_VARIABLE)
+    surface = os.environ.get(_SURFACE_VARIABLE)
+    if not workspace or not surface or os.environ.get(_TMUX_VARIABLE):
+        return "skipped"
+    tab: list[str | Path] = ["--workspace", workspace, "--surface", surface]
+    shown = _cmux_json(["surface", "resume", "show", *tab], root, log, id_format=False)
+    arguments, cwd = _binding(shown)
+    if _starts_draupnir(arguments) and cwd is not None and same_folder(cwd, root):
+        return "kept"
+    _run_cmux(
+        [
+            "surface",
+            "resume",
+            "set",
+            *tab,
+            "--cwd",
+            root,
+            "--kind",
+            "draupnir",
+            "--name",
+            root.name,
+            "--",
+            *dashboard_resume_argv(),
+        ],
+        root,
+        log,
+    )
+    return "saved"
 
 
 # ----- The terminal session of a clone ------------------------------------------------------

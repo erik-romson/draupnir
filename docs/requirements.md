@@ -123,7 +123,8 @@ in the [user guide](guide.md#concepts).
   missing.
 - **R27.** Inside cmux, `new` opens a workspace for the clone that shows the session, in the
   caller's sidebar group, and `w` goes to it. The tab comes back after a cmux restart through
-  `bin/cmux-resume`.
+  `bin/cmux-resume`. A dashboard in cmux saves the command that starts it again in its own tab,
+  and `bin/cmux-resume --once` in the shell startup file restarts it after each relaunch.
 - **R28.** `remove` names the session in its question, and closes the session and the clone's
   workspace with the clone. A failure, or a session or workspace that draupnir runs in, never
   stops the removal.

@@ -328,6 +328,8 @@ def _toml_template(url: str | None) -> str:
 # session = true
 # Inside cmux, open a cmux workspace for every new clone, with its terminal session.
 # clone-workspace = true
+# Inside cmux, save the command that starts the dashboard again in the dashboard's tab.
+# resume-dashboard = true
 """
 
 
