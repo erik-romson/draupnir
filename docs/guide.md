@@ -129,8 +129,13 @@ either, draupnir asks on a terminal.
 **Remove a clone.** `draupnir remove` deletes the folder, with its `.m2repo` and local files. It
 refuses when the clone has uncommitted changes, a stash, or commits that are not on GitHub.
 Commits that GitHub rebase-merged count as saved. A squash merge made on GitHub does not, so use
-`--force` after one. The question names the clone's terminal session, how many clients it has, and
-any program that still runs in it. Claude Code shows as its version, such as `2.1.301`.
+`--force` after one. A refused removal lists the files with changes and the commits that GitHub
+does not have. With `--force`, the question lists them instead: every file with changes or that
+git does not track, each stash, an operation in progress, and the commits of the checked-out
+branch with their subjects. A forced removal does not fetch, so the commits are compared with
+GitHub as the last fetch left it. The question also names the clone's terminal session, how many
+clients it has, and any program that still runs in it. Claude Code shows as its version, such as
+`2.1.301`.
 
 After the checks, and before the delete, `remove` closes the clone's cmux workspace and then its
 session. It leaves a workspace open, and says so, when draupnir runs in that workspace or in the

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import shutil
 import stat
 import subprocess
@@ -24,9 +25,12 @@ from draupnir.errors import OperationError
 from draupnir.runner import NETWORK_HINT
 from draupnir.setup import (
     folder_for_branch,
+    forced_loss_note,
+    forced_remove_command,
     ignored_files_note,
     init,
     new_clone,
+    other_branches_note,
     prepare,
     remove_clone,
     unsaved_work,
@@ -39,10 +43,6 @@ def _configure_local_files(root: Path, paths: list[str]) -> None:
 
 def _configure_keep_on_remove(root: Path, paths: list[str]) -> None:
     _configure_workspace(root, "keep-on-remove", paths)
-
-
-def _configure_throwaway_branches(root: Path, patterns: list[str]) -> None:
-    _configure_workspace(root, "throwaway-branches", patterns)
 
 
 def _configure_workspace(root: Path, key: str, paths: list[str]) -> None:
@@ -776,6 +776,25 @@ def test_remove_refuses_uncommitted_changes(env: Env) -> None:
     assert "1 file has changes that are not committed" in message
 
 
+def test_a_refused_removal_names_the_command_that_forces_it(env: Env) -> None:
+    _, log = logger()
+    folder = new_clone(env.ws(), "feature/refused", None, log)
+    (folder / "App.java").write_text("changed but not committed\n")
+
+    message = _refused_removal(env, folder)
+
+    assert f"run: cd {env.ws().root} && draupnir remove {folder.name} --force" in message
+
+
+def test_forced_remove_command_quotes_a_root_with_a_space(env: Env, tmp_path: Path) -> None:
+    root = tmp_path / "my projects" / "shop"
+    ws = dataclasses.replace(env.ws(), root=root)
+
+    command = forced_remove_command(ws, root / "feature-a")
+
+    assert command == f"cd '{root}' && draupnir remove feature-a --force"
+
+
 def test_remove_refuses_when_a_stash_exists(env: Env) -> None:
     _, log = logger()
     folder = new_clone(env.ws(), "feature/stashed", None, log)
@@ -788,53 +807,100 @@ def test_remove_refuses_when_a_stash_exists(env: Env) -> None:
     assert "1 stash" in message
 
 
-def test_remove_refuses_unpushed_commits_on_any_branch(env: Env) -> None:
+def test_remove_ignores_unpushed_commits_on_a_branch_that_is_not_checked_out(env: Env) -> None:
+    """A branch the clone does not have checked out goes with the clone (R31, D62)."""
     _, log = logger()
     folder = new_clone(env.ws(), "feature/checked-out", None, log)
     sh(folder, "git", "checkout", "-q", "-b", "side-work")
     commit(folder, "side.txt", "side work\n", "work on a branch that is not checked out")
     sh(folder, "git", "checkout", "-q", "feature/checked-out")
 
-    message = _refused_removal(env, folder)
-
-    assert "Branch side-work has 1 commit that is not on GitHub" in message
-    assert "Branch feature/checked-out" not in message
-
-
-def test_remove_accepts_a_branch_that_throwaway_branches_names(env: Env) -> None:
-    """A backup branch goes with the clone, and its commits are still shown (R31, D62)."""
-    _, log = logger()
-    folder = new_clone(env.ws(), "feature/with-backup", None, log)
-    sh(folder, "git", "checkout", "-q", "-b", "backup/feature/with-backup-20260101")
-    commit(folder, "old.txt", "work before the rebase\n", "the commit the backup keeps")
-    sh(folder, "git", "checkout", "-q", "feature/with-backup")
-    _configure_throwaway_branches(env.root, ["backup/*"])
-
     lines, log = logger()
     remove_clone(env.ws(), folder, False, log)
 
     assert not folder.exists()
     output = "\n".join(lines)
-    assert "the commit the backup keeps" in output
-    assert "matches workspace.throwaway-branches" in output
+    assert "The removal also deletes 1 other local branch" in output
+    assert "  side-work" in output
+    assert "work on a branch that is not checked out" not in output
 
 
-def test_remove_refuses_a_branch_that_throwaway_branches_does_not_name(env: Env) -> None:
-    """Only the branches of the patterns are thrown away. Every other branch still counts."""
+def test_the_remove_question_names_the_branches_it_does_not_check(env: Env) -> None:
+    """The branches go with the clone, so the question names them first (R31, D62)."""
     _, log = logger()
-    folder = new_clone(env.ws(), "feature/mixed", None, log)
-    sh(folder, "git", "checkout", "-q", "-b", "backup/feature/mixed-20260101")
-    commit(folder, "old.txt", "work before the rebase\n", "the commit the backup keeps")
-    sh(folder, "git", "checkout", "-q", "feature/mixed")
-    sh(folder, "git", "checkout", "-q", "-b", "side-work")
-    commit(folder, "side.txt", "side work\n", "work on a branch nobody pushed")
-    sh(folder, "git", "checkout", "-q", "feature/mixed")
-    _configure_throwaway_branches(env.root, ["backup/*"])
+    folder = new_clone(env.ws(), "feature/asked", None, log)
+    sh(folder, "git", "branch", "backup/feature/asked-20260101")
+    sh(folder, "git", "branch", "side-work")
+
+    lines = other_branches_note(folder)
+
+    assert lines == [
+        "It holds 2 other local branches that draupnir does not check: "
+        "backup/feature/asked-20260101 and side-work.",
+        "They are deleted with the clone. Push the ones you want to keep first.",
+    ]
+
+
+def test_the_remove_question_says_nothing_when_the_clone_has_one_branch(env: Env) -> None:
+    _, log = logger()
+    folder = new_clone(env.ws(), "feature/only", None, log)
+
+    assert other_branches_note(folder) == []
+
+
+def test_the_remove_question_says_nothing_about_a_folder_it_cannot_read(tmp_path: Path) -> None:
+    """The question has to be asked even when the branches cannot be read."""
+    assert other_branches_note(tmp_path / "gone") == []
+
+
+def test_remove_names_every_branch_it_deletes_without_checking(env: Env) -> None:
+    _, log = logger()
+    folder = new_clone(env.ws(), "feature/many", None, log)
+    sh(folder, "git", "branch", "backup/feature/many-20260101")
+    sh(folder, "git", "branch", "side-work")
+
+    lines, log = logger()
+    remove_clone(env.ws(), folder, False, log)
+
+    output = "\n".join(lines)
+    assert "The removal also deletes 2 other local branches" in output
+    assert "  backup/feature/many-20260101" in output
+    assert "  side-work" in output
+    # The checked-out branch is checked, so it is not one of the branches that are listed.
+    assert "  feature/many\n" not in output
+
+
+def test_remove_says_nothing_about_branches_when_the_clone_has_only_one(env: Env) -> None:
+    _, log = logger()
+    folder = new_clone(env.ws(), "feature/alone", None, log)
+
+    lines, log = logger()
+    remove_clone(env.ws(), folder, False, log)
+
+    assert "also deletes" not in "\n".join(lines)
+
+
+def test_remove_refuses_unpushed_commits_on_the_checked_out_branch(env: Env) -> None:
+    _, log = logger()
+    folder = new_clone(env.ws(), "feature/checked-out", None, log)
+    commit(folder, "work.txt", "work\n", "work that nobody pushed")
 
     message = _refused_removal(env, folder)
 
-    assert "Branch side-work has 1 commit that is not on GitHub" in message
-    assert "backup/feature/mixed-20260101" not in message
+    assert "Branch feature/checked-out has 1 commit that is not on GitHub" in message
+
+
+def test_remove_logs_the_checked_out_branch_with_the_case_it_has(env: Env) -> None:
+    """A branch name is case sensitive, so the log never lowercases it."""
+    _, log = logger()
+    folder = new_clone(env.ws(), "feature/CBS-2655-Slow-Open", None, log)
+    commit(folder, "work.txt", "work\n", "work that nobody pushed")
+
+    lines, log = logger()
+    with pytest.raises(OperationError):
+        remove_clone(env.ws(), folder, False, log)
+
+    assert "These commits of branch feature/CBS-2655-Slow-Open are not on GitHub:" in lines
 
 
 def test_remove_accepts_commits_that_were_rebase_merged_and_whose_branch_was_deleted(
@@ -943,6 +1009,193 @@ def test_remove_with_force_deletes_anyway(env: Env) -> None:
 
     assert not folder.exists()
     assert not any(line.startswith("$ git fetch") for line in lines)
+
+
+# ----- The work a forced removal deletes, in the question before it (R32) ----------------
+
+_FORCED_FIRST = (
+    "The removal is forced, so it also deletes this work, which is not on GitHub as of the "
+    "last fetch:"
+)
+
+
+def test_the_forced_removal_question_names_every_file_with_changes(env: Env) -> None:
+    _, log = logger()
+    folder = new_clone(env.ws(), "feature/forced-files", None, log)
+    (folder / "App.java").write_text("changed but not committed\n")
+    (folder / "pom.xml").unlink()
+    (folder / "Added.java").write_text("staged\n")
+    sh(folder, "git", "add", "Added.java")
+    (folder / "blaj.txt").write_text("a file that git does not track\n")
+
+    lines = forced_loss_note(env.ws(), folder)
+
+    assert lines == [
+        _FORCED_FIRST,
+        "  4 files have changes that are not committed, counting files that git does not "
+        "track yet.",
+        "    added      Added.java",
+        "    modified   App.java",
+        "    deleted    pom.xml",
+        "    untracked  blaj.txt",
+    ]
+
+
+def test_the_forced_removal_question_names_a_renamed_file_with_its_old_path(env: Env) -> None:
+    _, log = logger()
+    folder = new_clone(env.ws(), "feature/forced-rename", None, log)
+    sh(folder, "git", "mv", "App.java", "Shop App.java")
+
+    lines = forced_loss_note(env.ws(), folder)
+
+    assert "    renamed  Shop App.java (was App.java)" in lines
+
+
+def test_the_forced_removal_question_names_the_commits_that_github_does_not_have(
+    env: Env,
+) -> None:
+    _, log = logger()
+    folder = new_clone(env.ws(), "feature/forced-commits", None, log)
+    first = commit(folder, "one.txt", "one\n", "first commit nobody pushed")
+    second = commit(folder, "two.txt", "two\n", "second commit nobody pushed")
+    short = {sha: sh(folder, "git", "rev-parse", "--short", sha) for sha in (first, second)}
+
+    lines = forced_loss_note(env.ws(), folder)
+
+    assert lines == [
+        _FORCED_FIRST,
+        "  Branch feature/forced-commits has 2 commits that are not on GitHub, and none of "
+        "them is a merge commit.",
+        f"    {short[second]} second commit nobody pushed",
+        f"    {short[first]} first commit nobody pushed",
+    ]
+
+
+def test_the_forced_removal_question_counts_the_files_it_does_not_name(env: Env) -> None:
+    _, log = logger()
+    folder = new_clone(env.ws(), "feature/forced-many", None, log)
+    for number in range(25):
+        (folder / f"note-{number:02}.txt").write_text("not tracked\n")
+
+    lines = forced_loss_note(env.ws(), folder)
+
+    assert lines[-1] == "    There are 5 more."
+    assert len(lines) == 2 + 20 + 1
+
+
+def test_the_forced_removal_question_names_stashes(env: Env) -> None:
+    _, log = logger()
+    folder = new_clone(env.ws(), "feature/forced-stash", None, log)
+    (folder / "App.java").write_text("stashed change\n")
+    sh(folder, "git", "stash", "-q")
+
+    lines = forced_loss_note(env.ws(), folder)
+
+    assert lines == [
+        _FORCED_FIRST,
+        "  The clone has 1 stash, and git never pushes stashes to GitHub.",
+    ]
+
+
+def test_the_forced_removal_question_says_when_nothing_is_lost(env: Env) -> None:
+    _, log = logger()
+    folder = new_clone(env.ws(), "feature/forced-clean", None, log)
+
+    assert forced_loss_note(env.ws(), folder) == [
+        "The removal is forced, but nothing in the clone is missing on GitHub, as of the last "
+        "fetch."
+    ]
+
+
+def test_the_forced_removal_question_says_when_it_cannot_compare_the_commits(env: Env) -> None:
+    _, log = logger()
+    folder = new_clone(env.ws(), "feature/forced-no-main", None, log)
+    sh(folder, "git", "update-ref", "-d", "refs/remotes/origin/main")
+
+    lines = forced_loss_note(env.ws(), folder)
+
+    assert lines == [
+        _FORCED_FIRST,
+        "  The clone has no origin/main, so draupnir cannot tell which of its commits GitHub has.",
+    ]
+
+
+def test_the_forced_removal_question_is_asked_when_the_clone_cannot_be_read(
+    env: Env, tmp_path: Path
+) -> None:
+    """The question has to be asked even when the clone cannot be read."""
+    assert forced_loss_note(env.ws(), tmp_path / "gone") == [
+        "draupnir could not read the clone, so it cannot say which work the forced removal deletes."
+    ]
+
+
+def test_a_refused_removal_names_the_files_with_changes(env: Env) -> None:
+    _, log = logger()
+    folder = new_clone(env.ws(), "feature/refused-files", None, log)
+    (folder / "App.java").write_text("changed but not committed\n")
+    (folder / "blaj.txt").write_text("a file that git does not track\n")
+
+    lines, log = logger()
+    with pytest.raises(OperationError):
+        remove_clone(env.ws(), folder, False, log)
+
+    assert (
+        "These files have changes that are not committed, or git does not track them yet:" in lines
+    )
+    assert "  modified   App.java" in lines
+    assert "  untracked  blaj.txt" in lines
+
+
+def test_remove_force_names_the_lost_work_in_the_question_without_a_fetch(
+    env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--force skips the check, so the question is the last place that says what goes (D32)."""
+    _, log = logger()
+    folder = new_clone(env.ws(), "feature/forced-question", None, log)
+    commit(folder, "work.txt", "work\n", "work that nobody pushed")
+    (folder / "blaj.txt").write_text("a file that git does not track\n")
+    env.remote.rename(env.tmp / "project-offline.git")
+    monkeypatch.chdir(env.root)
+    monkeypatch.setattr(sys, "stdin", FakeStdin(is_a_tty=True))
+    questions: list[str] = []
+
+    def answer_no(prompt: str = "") -> str:
+        questions.append(prompt)
+        return "n"
+
+    monkeypatch.setattr("builtins.input", answer_no)
+
+    assert main(["remove", folder.name, "--force"]) == 0
+
+    question = questions[0]
+    assert f"  {_FORCED_FIRST}" in question
+    assert "      untracked  blaj.txt" in question
+    assert "    Branch feature/forced-question has 1 commit that is not on GitHub" in question
+    assert " work that nobody pushed" in question
+    assert "$ git fetch" not in capsys.readouterr().out
+    assert folder.is_dir()
+
+
+def test_remove_without_force_leaves_the_lost_work_out_of_the_question(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without --force, the removal refuses when work would be lost, so the question is short."""
+    _, log = logger()
+    folder = new_clone(env.ws(), "feature/not-forced", None, log)
+    (folder / "blaj.txt").write_text("a file that git does not track\n")
+    monkeypatch.chdir(env.root)
+    monkeypatch.setattr(sys, "stdin", FakeStdin(is_a_tty=True))
+    questions: list[str] = []
+
+    def answer_no(prompt: str = "") -> str:
+        questions.append(prompt)
+        return "n"
+
+    monkeypatch.setattr("builtins.input", answer_no)
+
+    assert main(["remove", folder.name]) == 0
+
+    assert questions == [f"Delete {folder} with its .m2repo and local files? [y/N] "]
 
 
 def test_remove_refuses_main_and_folders_outside_the_workspace(env: Env) -> None:
@@ -1131,6 +1384,32 @@ def test_remove_keeps_the_clone_when_the_files_cannot_be_copied(env: Env) -> Non
         remove_clone(env.ws(), folder, False, log)
 
     assert "keep-on-remove" in str(error.value)
+    assert folder.is_dir()
+
+
+def test_the_remove_question_of_the_command_names_the_branches_it_does_not_check(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The removal reads one branch, so the question names the branches it takes anyway."""
+    _, log = logger()
+    folder = new_clone(env.ws(), "feature/asks-about-branches", None, log)
+    sh(folder, "git", "branch", "backup/feature/asks-about-branches-20260101")
+    monkeypatch.chdir(env.root)
+    monkeypatch.setattr(sys, "stdin", FakeStdin(is_a_tty=True))
+    questions: list[str] = []
+
+    def answer_no(prompt: str = "") -> str:
+        questions.append(prompt)
+        return "n"
+
+    monkeypatch.setattr("builtins.input", answer_no)
+
+    assert main(["remove", folder.name]) == 0
+
+    assert (
+        "  It holds 1 other local branch that draupnir does not check: "
+        "backup/feature/asks-about-branches-20260101." in questions[0]
+    )
     assert folder.is_dir()
 
 

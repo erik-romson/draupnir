@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import re
+import shlex
 import shutil
 from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date
-from fnmatch import fnmatchcase
 from pathlib import Path
 
 from draupnir import maven
@@ -285,13 +285,6 @@ def _toml_template(url: str | None) -> str:
 # it for notes and plans that live in the clone and nowhere else.
 # keep-on-remove = [
 #   "notes/**",
-# ]
-
-# Branches whose commits never stop a removal, even when GitHub does not have them. Patterns
-# match a branch name, with '*' and '?' as in a shell, and '*' crosses '/'. Use it for
-# branches you keep as a safety net and throw away with the clone.
-# throwaway-branches = [
-#   "backup/*",
 # ]
 
 [maven]
@@ -642,20 +635,18 @@ class _UnsavedCommits:
     merge_commits: int
 
 
-def _unsaved_commits(
-    folder: Path, rev: str, saved_refs: list[str], default_ref: str
-) -> _UnsavedCommits:
+def _unsaved_commits(folder: Path, rev: str, default_ref: str) -> _UnsavedCommits:
     """Finds the commits of rev that would be lost when the clone is deleted (D21).
 
-    A commit is saved when it is on one of saved_refs, which always includes every remote
-    branch. A commit that is not a merge is also saved when an equal change is already on
-    default_ref. That is the case after GitHub's "rebase and merge", also when GitHub deleted
-    the branch. A merge commit is never saved that way, because git cannot compare its change,
-    and it can hold a conflict resolution that exists nowhere else.
+    A commit is saved when it is on a remote branch. A commit that is not a merge is also
+    saved when an equal change is already on default_ref. That is the case after GitHub's
+    "rebase and merge", also when GitHub deleted the branch. A merge commit is never saved
+    that way, because git cannot compare its change, and it can hold a conflict resolution
+    that exists nowhere else.
     """
     # A line of rev-list --parents is the commit followed by its parents. A commit with more
     # than one parent is a merge commit, which is the same set rev-list --merges gives.
-    not_saved = [line.split() for line in _rev_list(folder, "--parents", rev, "--not", *saved_refs)]
+    not_saved = [line.split() for line in _rev_list(folder, "--parents", rev, "--not", "--remotes")]
     merges = {fields[0] for fields in not_saved if len(fields) > 2}
     same_change_missing: set[str] = set()
     if len(merges) < len(not_saved):
@@ -685,27 +676,100 @@ def _commits_sentence(what: str, unsaved: _UnsavedCommits) -> str:
     return f"{what} has {total} commits that are not on GitHub, and {of_them}."
 
 
-def _log_commit_subjects(folder: Path, what: str, commits: list[str], log: LogFn) -> None:
-    shown = commits[:_LOGGED_COMMITS]
-    result = git(folder, "log", "--no-walk=unsorted", "--format=%h %s", *shown)
-    log(f"These commits of {what} are not on GitHub:")
-    for line in result.stdout.splitlines():
-        if line:
-            log(f"  {line}")
-    more = len(commits) - len(shown)
+def _more_line(more: int) -> list[str]:
+    """The line that counts what a list leaves out, or no line when it leaves nothing out."""
     if more == 1:
-        log("  There is 1 more.")
-    elif more > 1:
-        log(f"  There are {more} more.")
+        return ["There is 1 more."]
+    if more > 1:
+        return [f"There are {more} more."]
+    return []
 
 
-def is_throwaway_branch(branch: str, patterns: Sequence[str]) -> bool:
-    """True when branch matches one of the patterns of workspace.throwaway-branches (D62).
+def _commit_lines(folder: Path, commits: list[str], limit: int) -> list[str]:
+    """The short hash and subject of the first limit commits, and a line that counts the rest."""
+    shown = commits[:limit]
+    result = git(folder, "log", "--no-walk=unsorted", "--format=%h %s", *shown)
+    lines = [line for line in result.stdout.splitlines() if line]
+    return [*lines, *_more_line(len(commits) - len(shown))]
 
-    A pattern is matched against the whole branch name, with '*' and '?' as in a shell, and
-    '*' crosses '/'. So "backup/*" matches "backup/old" and "backup/feature/old" alike.
+
+def _log_commit_subjects(folder: Path, what: str, commits: list[str], log: LogFn) -> None:
+    log(f"These commits of {what} are not on GitHub:")
+    for line in _commit_lines(folder, commits, _LOGGED_COMMITS):
+        log(f"  {line}")
+
+
+# How many changed files the output of a refused removal names.
+_LOGGED_FILES = 10
+
+# What git status says about a file, as the word draupnir shows for it.
+_STATE_WORDS = {
+    "M": "modified",
+    "T": "type changed",
+    "A": "added",
+    "D": "deleted",
+    "R": "renamed",
+    "C": "copied",
+}
+
+
+@dataclass(frozen=True)
+class _ChangedFile:
+    """A file with changes that are not committed, or a file that git does not track yet."""
+
+    state: str
+    path: str
+
+
+def _state_word(xy: str) -> str:
+    """The word for the XY field of git status. The index wins, so a new file reads "added"."""
+    letter = xy[0] if xy[0] != "." else xy[1]
+    return _STATE_WORDS.get(letter, "changed")
+
+
+def _changed_files(folder: Path) -> list[_ChangedFile]:
+    """Every file that git status lists, with what happened to it.
+
+    The -z form is read, so a path with a space or a quote in it comes through as it is. Each
+    entry is one file. A rename has a second entry after it, which holds the old path.
     """
-    return any(fnmatchcase(branch, pattern) for pattern in patterns)
+    output = git(folder, "status", "--porcelain=v2", "-z", "--untracked-files=all").stdout
+    entries = output.split("\0")
+    files: list[_ChangedFile] = []
+    index = 0
+    while index < len(entries):
+        entry = entries[index]
+        index += 1
+        if not entry or entry.startswith("#"):
+            continue
+        kind = entry[0]
+        if kind == "?":
+            files.append(_ChangedFile("untracked", entry[2:]))
+        elif kind == "1":
+            fields = entry.split(" ", 8)
+            files.append(_ChangedFile(_state_word(fields[1]), fields[8]))
+        elif kind == "2":
+            fields = entry.split(" ", 9)
+            old_path = entries[index] if index < len(entries) else ""
+            index += 1
+            files.append(_ChangedFile(_state_word(fields[1]), f"{fields[9]} (was {old_path})"))
+        elif kind == "u":
+            fields = entry.split(" ", 10)
+            files.append(_ChangedFile("conflict", fields[10]))
+    return files
+
+
+def _file_lines(files: list[_ChangedFile], limit: int) -> list[str]:
+    """One line for each of the first limit files, and a line that counts the rest."""
+    shown = files[:limit]
+    width = max((len(file.state) for file in shown), default=0)
+    lines = [f"{file.state:<{width}}  {file.path}" for file in shown]
+    return [*lines, *_more_line(len(files) - len(shown))]
+
+
+def _files_sentence(files: list[_ChangedFile]) -> str:
+    count = _plural(len(files), "file has", "files have")
+    return f"{count} changes that are not committed, counting files that git does not track yet."
 
 
 @dataclass(frozen=True)
@@ -716,16 +780,113 @@ class _UnsavedWork:
 
 @dataclass(frozen=True)
 class _CommitCheck:
-    """One place to look for commits that GitHub does not have.
+    """The one place draupnir looks for commits that GitHub does not have.
 
-    rev is what to look at, what names it in a sentence, saved_refs are the refs that count as
-    saved, and thrown_away is true for a branch of workspace.throwaway-branches (D62).
+    rev is what to look at, and what names it at the start of a sentence.
     """
 
     rev: str
     what: str
-    saved_refs: list[str]
-    thrown_away: bool = False
+
+    @property
+    def what_in_sentence(self) -> str:
+        """what for the middle of a sentence.
+
+        Only the first letter changes, because the rest of it is a branch name, and a branch
+        name is case sensitive.
+        """
+        return self.what[0].lower() + self.what[1:]
+
+
+def _other_branches(folder: Path) -> list[str]:
+    """The local branches of folder that are not the one it has checked out (D62).
+
+    They are the ones a removal deletes without reading them, so both the question before a
+    removal and its output name them.
+    """
+    checked_out = git(folder, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+    refs = git(folder, "for-each-ref", "--format=%(refname:short)", "refs/heads/").stdout
+    return [name for name in refs.splitlines() if name and name != checked_out.stdout.strip()]
+
+
+def _log_other_branches(folder: Path, log: LogFn) -> None:
+    """Writes every branch the removal deletes without reading it into the output (D62)."""
+    others = _other_branches(folder)
+    if not others:
+        return
+    count = _plural(len(others), "other local branch", "other local branches")
+    log(f"The removal also deletes {count}, which draupnir does not check:")
+    for name in others:
+        log(f"  {name}")
+
+
+@dataclass(frozen=True)
+class _LocalWork:
+    """What a clone holds that GitHub does not have, as the clone knows GitHub.
+
+    commits is None when the clone has no copy of the main branch of GitHub, because then
+    draupnir cannot tell which commits GitHub has.
+    """
+
+    files: list[_ChangedFile]
+    stashes: int
+    operation: str | None
+    check: _CommitCheck
+    commits: _UnsavedCommits | None
+
+    def is_empty(self) -> bool:
+        return not (
+            self.files or self.stashes or self.operation or (self.commits and self.commits.commits)
+        )
+
+
+def _local_work(folder: Path, default_ref: str | None) -> _LocalWork:
+    """Reads the work of folder that is not on GitHub, without the network (D21, D62).
+
+    It compares against the remote branches as the last fetch left them. default_ref is the
+    main branch of GitHub, or None when the clone does not have it.
+    """
+    stashes = git(folder, "stash", "list", "--format=%gd").stdout
+    # Only the branch the clone has checked out is looked at (D62). The clone was made for
+    # that branch, and the other local branches belong to it, so they go with it.
+    branch = git(folder, "symbolic-ref", "--quiet", "--short", "HEAD", check=False).stdout.strip()
+    if branch:
+        check = _CommitCheck(rev=f"refs/heads/{branch}", what=f"Branch {branch}")
+    else:
+        # A detached HEAD holds commits that are on no branch at all, for example while a
+        # rebase runs. It is what the clone has checked out, so it is what draupnir checks.
+        check = _CommitCheck(rev="HEAD", what="The detached HEAD")
+    commits = _unsaved_commits(folder, check.rev, default_ref) if default_ref else None
+    return _LocalWork(
+        files=_changed_files(folder),
+        stashes=sum(1 for line in stashes.splitlines() if line),
+        operation=operation_in_progress(folder),
+        check=check,
+        commits=commits,
+    )
+
+
+def _has_ref(folder: Path, ref: str) -> bool:
+    return git(folder, "rev-parse", "--verify", "--quiet", ref, check=False).code == 0
+
+
+def _stashes_sentence(count: int) -> str:
+    return (
+        f"The clone has {_plural(count, 'stash', 'stashes')}, and git never pushes stashes "
+        "to GitHub."
+    )
+
+
+def _operation_sentence(operation: str) -> str:
+    return f"A {operation} is in progress, and its work would be lost."
+
+
+def forced_remove_command(ws: Workspace, folder: Path) -> str:
+    """The shell command that deletes folder without the check for work that is not on GitHub.
+
+    It changes to the workspace root first, so it works from any terminal.
+    """
+    return f"cd {shlex.quote(str(ws.root))} && draupnir remove {shlex.quote(folder.name)} --force"
 
 
 def _find_unsaved_work(ws: Workspace, folder: Path, log: LogFn) -> _UnsavedWork:
@@ -735,76 +896,100 @@ def _find_unsaved_work(ws: Workspace, folder: Path, log: LogFn) -> _UnsavedWork:
         raise OperationError(
             f"draupnir could not fetch {folder} from GitHub, so it cannot tell whether the "
             "clone has work that GitHub does not have. Nothing was deleted. Check the "
-            "connection and try again, or use --force to delete the clone without this check.\n"
+            "connection and try again, or delete the clone without this check with: "
+            f"{forced_remove_command(ws, folder)}\n"
             f"{exc}"
         ) from exc
 
     default_branch = ws.main_branch()
     default_ref = f"refs/remotes/origin/{default_branch}"
-    if git(folder, "rev-parse", "--verify", "--quiet", default_ref, check=False).code != 0:
+    if not _has_ref(folder, default_ref):
         raise OperationError(
             f"{folder} has no origin/{default_branch} after the fetch, so draupnir cannot tell "
             f"which commits are already on {default_branch}. Check that origin in the clone is "
-            "the project on GitHub, or use --force to delete the clone without this check."
+            "the project on GitHub, or delete the clone without this check with: "
+            f"{forced_remove_command(ws, folder)}"
         )
 
+    work = _local_work(folder, default_ref)
     reasons: list[str] = []
     merge_commits = 0
 
-    status = git(folder, "status", "--porcelain=v2", "--untracked-files=all").stdout
-    changed = sum(1 for line in status.splitlines() if line and not line.startswith("#"))
-    if changed:
-        files = _plural(changed, "file has", "files have")
-        reasons.append(
-            f"{files} changes that are not committed, counting files that git does not track yet."
-        )
+    if work.files:
+        log("These files have changes that are not committed, or git does not track them yet:")
+        for line in _file_lines(work.files, _LOGGED_FILES):
+            log(f"  {line}")
+        reasons.append(_files_sentence(work.files))
+    if work.stashes:
+        reasons.append(_stashes_sentence(work.stashes))
+    if work.operation:
+        reasons.append(_operation_sentence(work.operation))
+    if work.commits and work.commits.commits:
+        _log_commit_subjects(folder, work.check.what_in_sentence, work.commits.commits, log)
+        reasons.append(_commits_sentence(work.check.what, work.commits))
+        merge_commits += work.commits.merge_commits
 
-    stashes = git(folder, "stash", "list", "--format=%gd").stdout
-    stash_count = sum(1 for line in stashes.splitlines() if line)
-    if stash_count:
-        reasons.append(
-            f"The clone has {_plural(stash_count, 'stash', 'stashes')}, and git never pushes "
-            "stashes to GitHub."
-        )
-
-    operation = operation_in_progress(folder)
-    if operation:
-        reasons.append(f"A {operation} is in progress, and its work would be lost.")
-
-    throwaway = ws.config.workspace.throwaway_branches
-    branches = git(folder, "for-each-ref", "--format=%(refname)", "refs/heads/").stdout
-    checks = [
-        _CommitCheck(
-            rev=ref,
-            what=f"Branch {ref.removeprefix('refs/heads/')}",
-            saved_refs=["--remotes"],
-            thrown_away=is_throwaway_branch(ref.removeprefix("refs/heads/"), throwaway),
-        )
-        for ref in branches.splitlines()
-        if ref
-    ]
-    if git(folder, "symbolic-ref", "--quiet", "HEAD", check=False).code != 0:
-        # A detached HEAD can have commits that are on no branch at all, for example while a
-        # rebase runs. Commits that are on a local branch are counted with that branch.
-        checks.append(_CommitCheck("HEAD", "The detached HEAD", ["--remotes", "--branches"]))
-
-    for check in checks:
-        unsaved = _unsaved_commits(folder, check.rev, check.saved_refs, default_ref)
-        if not unsaved.commits:
-            continue
-        _log_commit_subjects(folder, check.what.lower(), unsaved.commits, log)
-        if check.thrown_away:
-            # The branch is one the user throws away on purpose, so it never stops the removal
-            # (D62). It is still logged, so nothing goes unseen.
-            log(
-                f"{check.what} matches workspace.throwaway-branches, so these commits do not "
-                "stop the removal."
-            )
-            continue
-        reasons.append(_commits_sentence(check.what, unsaved))
-        merge_commits += unsaved.merge_commits
+    _log_other_branches(folder, log)
 
     return _UnsavedWork(reasons=reasons, merge_commits=merge_commits)
+
+
+# How many files and how many commits the question before a forced removal names.
+_LISTED_IN_QUESTION = 20
+
+
+def forced_loss_note(ws: Workspace, folder: Path) -> list[str]:
+    """The lines about the work that a forced removal deletes, for the question before it (R32).
+
+    --force skips the check for work that GitHub does not have, so these lines are the last
+    place that says what goes. They name every file with changes, stashes, an operation in
+    progress, and the commits of the checked-out branch that GitHub does not have. The
+    removal does not fetch before it asks (D32), so the commits are compared with GitHub as
+    the last fetch left it, and the lines say so.
+
+    It never raises: the question has to be asked even when the clone cannot be read.
+    """
+    try:
+        branch = ws.main_branch()
+        default_ref = f"refs/remotes/origin/{branch}"
+        work = _local_work(folder, default_ref if _has_ref(folder, default_ref) else None)
+    except (CommandError, OperationError, OSError):
+        return [
+            "draupnir could not read the clone, so it cannot say which work the forced "
+            "removal deletes."
+        ]
+
+    lines: list[str] = []
+    if work.files:
+        lines.append(_files_sentence(work.files))
+        lines.extend(f"  {line}" for line in _file_lines(work.files, _LISTED_IN_QUESTION))
+    if work.stashes:
+        lines.append(_stashes_sentence(work.stashes))
+    if work.operation:
+        lines.append(_operation_sentence(work.operation))
+    if work.commits is None:
+        lines.append(
+            f"The clone has no origin/{branch}, so draupnir cannot tell which of its commits "
+            "GitHub has."
+        )
+    elif work.commits.commits:
+        lines.append(_commits_sentence(work.check.what, work.commits))
+        try:
+            commit_lines = _commit_lines(folder, work.commits.commits, _LISTED_IN_QUESTION)
+        except CommandError:
+            commit_lines = []
+        lines.extend(f"  {line}" for line in commit_lines)
+
+    if not lines:
+        return [
+            "The removal is forced, but nothing in the clone is missing on GitHub, as of the "
+            "last fetch."
+        ]
+    return [
+        "The removal is forced, so it also deletes this work, which is not on GitHub as of "
+        "the last fetch:",
+        *(f"  {line}" for line in lines),
+    ]
 
 
 def unsaved_work(ws: Workspace, folder: Path, log: LogFn) -> list[str]:
@@ -1034,6 +1219,28 @@ def ignored_files_note(ws: Workspace, folder: Path) -> list[str]:
     return lines
 
 
+def other_branches_note(folder: Path) -> list[str]:
+    """The lines about those branches that go under the remove question (R31, D62).
+
+    A removal reads the branch the clone has checked out and no other, so the branches beside
+    it go without a check. The question names them, so the user decides before the clone goes.
+
+    It returns no lines when the clone has no other branch. It never raises: the question has
+    to be asked even when the branches cannot be read.
+    """
+    try:
+        others = _other_branches(folder)
+    except (CommandError, OperationError, OSError):
+        return []
+    if not others:
+        return []
+    count = _plural(len(others), "other local branch", "other local branches")
+    return [
+        f"It holds {count} that draupnir does not check: {_tops_text(tuple(others))}.",
+        "They are deleted with the clone. Push the ones you want to keep first.",
+    ]
+
+
 def _keep_destination(ws: Workspace, folder: Path) -> Path:
     """A folder of its own under <workspace root>/removed/ for the files kept from folder."""
     base = ws.root / REMOVED_FOLDER_NAME / f"{folder.name}-{date.today().isoformat()}"
@@ -1112,8 +1319,8 @@ def remove_clone(
             ]
             lines.extend(f"- {reason}" for reason in work.reasons)
             lines.append(
-                "Commit and push what you want to keep, then remove the clone again. Use "
-                "--force to delete it anyway."
+                "Commit and push what you want to keep, then remove the clone again. To "
+                f"delete it anyway, run: {forced_remove_command(ws, folder)}"
             )
             if work.merge_commits:
                 lines.append(

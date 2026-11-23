@@ -113,10 +113,10 @@ Delete /work/shop/feature-login with its .m2repo and local files?
 is deleted, into `removed/` next to `main/`. See
 [Removing a clone](docs/configuration.md#removing-a-clone).
 
-A removal also stops while any local branch holds commits GitHub does not have, which keeps a
-clone alive over a backup branch kept before a rebase. `throwaway-branches = ["backup/*"]` under
-`[workspace]` names the branches that may go with the clone. Their commits are still shown. See
-[Branches that are meant to be thrown away](docs/configuration.md#branches-that-are-meant-to-be-thrown-away).
+A removal also stops while the branch the clone has checked out holds commits GitHub does not
+have. The other local branches in the clone, such as a backup kept before a rebase, go with it,
+and the question before the removal names them. See
+[Which branch a removal reads](docs/configuration.md#which-branch-a-removal-reads).
 
 ### The status in the cmux sidebar
 

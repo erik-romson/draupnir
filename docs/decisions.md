@@ -51,20 +51,30 @@ it can hold work.
 **D32. What `remove` checks.** An operation in progress and commits on a detached HEAD count as
 unsaved work. `--force` skips the fetch and the unsaved-work checks, but never the checks on the
 folder: `main/`, the root, and a folder that is not a clone of the project are always refused.
-`remove` checks the folder, then asks, and only then goes to the network. D62 added the one
-branch that may be thrown away.
+`remove` checks the folder, then asks, and only then goes to the network. D62 says which
+branch is read. With `--force`, the question names the work it deletes (R32). It reads that work
+from the clone alone, and compares the commits with the remote branches as the last fetch left
+them. A fetch before the question would break the rule above, and `--force` is often the way out
+when the network fails.
 
-**D62. Branches that are meant to be thrown away.** The check walks every local branch of the
-clone, so a branch kept as a safety net before a rebase holds the clone long after the work on
-it was merged. The answer is not to stop looking at other branches, because a branch nobody
-pushed is exactly the work that would be lost. So `workspace.throwaway-branches` names them:
-a pattern matched against the whole branch name, with `*` and `?` as in a shell and `*` crossing
-`/`, so `backup/*` covers `backup/old` and `backup/feature/old` alike. A branch that matches
-never stops a removal, and its commits are still written into the output with a line that says
-why they did not stop it, because a user who set the pattern a month ago should still see what
-goes. `--force` stays the way out for a branch the config does not name. Rejected: a rule of
-draupnir's own about what a backup branch is called, because the names are a team's habit, not
-a standard, and a tool that guesses them deletes commits nobody meant to lose.
+**D62. Only the checked-out branch is read.** A clone is made for one branch, and the other
+local branches in it are the scaffolding of that branch: the backup a tool writes before a
+rebase, the state kept before a fold. They are meant to go when the branch goes. So the check
+reads the branch the clone has checked out, and nothing else. A detached HEAD is read instead,
+because then it is what the clone has checked out. An earlier version walked every local branch,
+which held a clone alive for months over a backup of work that was merged long before.
+
+The other branches are still named, because a branch is deleted either way and a user should
+see which. They go into the question before the removal, next to the files git ignores that R30
+puts there, because that is the point where the user can still say no. The output names them a
+second time, for a removal that was answered with `--yes`. Their commits are not listed, because
+the point of reading one branch is not to go through the rest.
+
+Rejected: `workspace.throwaway-branches`, a list of patterns for branches whose commits never
+stop a removal. It was written for the branches this decision now ignores anyway, and reading
+one branch leaves it nothing to do that `--force` does not already do. Rejected with it: a rule
+of draupnir's own about what a backup branch is called, because the names are a team's habit,
+not a standard.
 
 ## Git and GitHub actions
 

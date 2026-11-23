@@ -33,13 +33,6 @@ local-files = [
 keep-on-remove = [
   "notes/**",
 ]
-# Branches whose commits never stop a removal, even when GitHub does not have them. Each line
-# matches a branch name, with '*' and '?' as in a shell, and '*' crosses '/'. Use it for
-# branches you keep as a safety net and throw away with the clone.
-# Default: every branch counts. See "Removing a clone" below.
-throwaway-branches = [
-  "backup/*",
-]
 
 [maven]
 # Default: true when main/ has a pom.xml.
@@ -148,30 +141,26 @@ A plan written for a change belongs with the change once the work is done: in th
 written for, or in the commit history. `removed/` is the safety net for the day the clone goes
 before that happened.
 
-### Branches that are meant to be thrown away
+### Which branch a removal reads
 
-`remove` also refuses while a local branch holds commits that GitHub does not have. It looks at
-every branch in the clone, not only the one that is checked out, so a branch kept as a safety
-net before a rebase keeps the clone alive long after the work itself is merged:
+`remove` also refuses while the clone holds commits that GitHub does not have. It reads the
+branch the clone has checked out, and no other. A clone is made for one branch, and the rest of
+its local branches are that branch's scaffolding, such as the backup a tool writes before a
+rebase. They are deleted with the clone, so the question names them before you answer it:
 
 ```
-draupnir did not delete /work/shop/feature-login, because it has work that is not on GitHub.
-- Branch backup/feature-login-20260101 has 6 commits that are not on GitHub, and none of them
-  is a merge commit.
+Delete /work/shop/feature-login with its .m2repo and local files?
+  It holds 2 other local branches that draupnir does not check:
+  backup/feature-login-20260101 and backup/feature-login-before-fold.
+  They are deleted with the clone. Push the ones you want to keep first.
 ```
 
-`throwaway-branches` names the branches that may go with the clone:
+The output names them a second time while the removal runs, which is what a removal answered
+with `--yes` shows. The work in the working tree, the stashes and an operation in progress
+still count, whichever branch they belong to.
 
-```toml
-[workspace]
-throwaway-branches = ["backup/*"]
-```
-
-A pattern matches a whole branch name, with `*` and `?` as in a shell, and `*` crosses `/`, so
-`backup/*` covers `backup/old` and `backup/feature/old` alike. A branch that matches never stops
-a removal. Its commits are still written into the output, with a line that says why they did not
-stop it, so nothing goes unseen. Every other branch still counts, and so does the work in the
-working tree, the stashes and an operation in progress.
+`remove --force` is the way out when the checked-out branch itself holds commits you do not
+want to push.
 
 ### Where to keep plans
 

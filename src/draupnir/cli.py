@@ -28,9 +28,11 @@ from draupnir.operations import (
 from draupnir.runner import require_git
 from draupnir.setup import (
     check_removable,
+    forced_loss_note,
     ignored_files_note,
     init,
     new_clone,
+    other_branches_note,
     prepare,
     remove_clone,
 )
@@ -108,16 +110,23 @@ def run_prepare(args: argparse.Namespace) -> int:
     return 0
 
 
-def _with_removal_notes(ws: Workspace, question: str, folder: Path) -> str:
-    """The question with the lines about what the removal takes with it (rule C3, R30).
+def _with_removal_notes(ws: Workspace, question: str, folder: Path, force: bool) -> str:
+    """The question with the lines about what the removal takes with it (rule C3, R30-R32).
 
-    The lines name the files git ignores, which no other check sees, and then the clone's
-    terminal session. Each line is indented by two spaces, so confirm puts [y/N] after the
-    last one. The caller adds the lines only when the question is really asked on a terminal.
-    So --yes reads neither, and the error of confirm without a terminal keeps a first line
-    that stands alone.
+    The lines name the work that a forced removal deletes, then the files git ignores, which
+    no other check sees, then the local branches the removal does not read, and then the
+    clone's terminal session. Without force, the removal refuses when work would be lost, so
+    the first lines are left out. Each line is indented by two spaces, so confirm puts [y/N]
+    after the last one. The caller adds the lines only when the question is really asked on a
+    terminal. So --yes reads none of them, and the error of confirm without a terminal keeps a
+    first line that stands alone.
     """
-    notes = [*ignored_files_note(ws, folder), *cmux.session_note(folder)]
+    notes = [
+        *(forced_loss_note(ws, folder) if force else []),
+        *ignored_files_note(ws, folder),
+        *other_branches_note(folder),
+        *cmux.session_note(folder),
+    ]
     return "\n".join([question, *(f"  {line}" for line in notes)])
 
 
@@ -127,7 +136,7 @@ def run_remove(args: argparse.Namespace) -> int:
     folder = check_removable(ws, ws.resolve_folder(args.folder, Path.cwd()))
     question = f"Delete {folder} with its .m2repo and local files?"
     if not args.yes and sys.stdin.isatty():
-        question = _with_removal_notes(ws, question, folder)
+        question = _with_removal_notes(ws, question, folder, args.force)
     if not confirm(question, args.yes):
         _log(f"Kept the clone {folder}. Nothing was deleted.")
         return 0
@@ -289,7 +298,7 @@ def _remove_after_merge(ws: Workspace, folder: Path, args: argparse.Namespace) -
             _log(f"Kept the clone {folder}. Remove it later with: {remove_command}")
             return
         question = _with_removal_notes(
-            ws, f"The branch is merged. Remove the clone {folder.name}?", folder
+            ws, f"The branch is merged. Remove the clone {folder.name}?", folder, force=False
         )
         if not confirm(question, False):
             _log(f"Kept the clone {folder}. Remove it later with: {remove_command}")

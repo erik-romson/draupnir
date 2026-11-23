@@ -80,29 +80,31 @@ close_count() {
     assert_dir_exist "$CLONE"
 }
 
-@test "remove deletes a clone whose only unpushed branch is a throwaway branch" {
-    set_config workspace 'throwaway-branches = ["backup/*"]'
+@test "a refused removal prints the command that deletes the clone anyway" {
+    commit_fixture "$CLONE" edits/note "Add a note" > /dev/null
+
+    run draupnir remove feature-a --yes
+    assert_failure 1
+    command=$(printf '%s\n' "$output" | sed -n 's/.*To delete it anyway, run: //p')
+    assert_equal "$command" "cd $ROOT && draupnir remove feature-a --force"
+
+    # The printed command runs draupnir from PATH, from a folder outside the workspace.
+    cd "$TEST_DIR" || fail "cannot change to $TEST_DIR"
+    PATH="$(dirname "$DRAUPNIR_COMMAND"):$PATH" run bash -c "$command --yes"
+    assert_success
+    assert_dir_not_exist "$CLONE"
+}
+
+@test "remove deletes a clone whose unpushed commits are on a branch it has not checked out" {
     git -C "$CLONE" checkout -q -b backup/feature-a-20260101
     commit_fixture "$CLONE" edits/note "Add a note" > /dev/null
     git -C "$CLONE" checkout -q feature-a
 
     run draupnir remove feature-a --yes
     assert_success
+    assert_output --partial "backup/feature-a-20260101"
 
     assert_dir_not_exist "$CLONE"
-}
-
-@test "remove still refuses a branch that throwaway-branches does not name" {
-    set_config workspace 'throwaway-branches = ["backup/*"]'
-    git -C "$CLONE" checkout -q -b side-work
-    commit_fixture "$CLONE" edits/note "Add a note" > /dev/null
-    git -C "$CLONE" checkout -q feature-a
-
-    run draupnir remove feature-a --yes
-    assert_failure 1
-    assert_output --partial "Branch side-work"
-
-    assert_dir_exist "$CLONE"
 }
 
 @test "remove deletes a clone whose commits are all on GitHub" {

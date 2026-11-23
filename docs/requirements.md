@@ -42,8 +42,8 @@ in the [user guide](guide.md#concepts).
   files are never overwritten. The copied files are added to `.git/info/exclude` of the clone, so
   git does not show them and they cannot be committed by accident.
 - **R7.** Removing a clone deletes the folder, including `.m2repo` and the local files. It
-  refuses when the clone has uncommitted changes, stashed changes, or commits on any local branch
-  that are not on GitHub, unless forced.
+  refuses when the clone has uncommitted changes, stashed changes, or commits on the branch it
+  has checked out that are not on GitHub, unless forced.
 
 ### Maven
 
@@ -140,9 +140,13 @@ in the [user guide](guide.md#concepts).
   where they are, so nothing is deleted unseen. `keep-on-remove` lists patterns whose files are
   copied into `removed/<clone>-<date>/` in the workspace root before the clone is deleted. A copy
   that fails stops the removal.
-- **R31.** `throwaway-branches` lists patterns for local branches whose commits never stop a
-  removal, such as the backups kept before a rebase. Their commits are still shown. Every other
-  branch counts as before.
+- **R31.** A removal reads only the branch the clone has checked out. The other local
+  branches go with the clone. The question before the removal names them, and so does the
+  output, so none of them goes unseen.
+- **R32.** A forced removal skips the check for work that is not on GitHub, so its question
+  names that work in detail: each file with changes or that git does not track, the stashes, an
+  operation in progress, and the commits of the checked-out branch with their subjects. A
+  refused removal names the same files and commits in its output.
 
 ## Things outside this tool
 
