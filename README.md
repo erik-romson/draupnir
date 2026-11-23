@@ -53,6 +53,12 @@ uv run --project [path to local checkout] draupnir init
 ```
 
 
+### Copy text from the output area
+
+The dashboard reads the mouse itself, so hold `shift` and drag with the mouse to select text in
+the output area. The selection belongs to the terminal, so copy it the way you always copy in
+your terminal.
+
 ### A terminal for every clone
 
 `draupnir new` gives each clone a terminal session of its own, through `cmux local-tmux`. The
