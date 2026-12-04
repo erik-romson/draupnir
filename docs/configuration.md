@@ -95,6 +95,13 @@ draupnir picks the IDE from the files in the clone. A Gradle project whose `buil
 Android Studio. Any other Maven or Gradle project opens in IntelliJ IDEA, and a Python project
 opens in PyCharm. To open an Android project in IntelliJ IDEA instead, set `android = "idea"`.
 
+Without a command in the config, draupnir looks for `idea`, `studio` or `pycharm` on the `PATH`
+and in the JetBrains Toolbox scripts folder. On macOS it then looks for the app in
+`/Applications` and `~/Applications`. An app with its usual name, such as `Android Studio.app`,
+wins. An update or JetBrains Toolbox can name the app after its version instead, such as
+`Android Studio Rabbit 2 2026.2.2 Patch 1.app`. draupnir finds those too, and takes the one
+with the highest version.
+
 `local-files` patterns work like the lines of a `.gitignore` file, because git itself matches
 them in `main/`. So `**/local.properties` matches the file in every folder, a folder name matches
 the files in it, and a line that starts with `!` takes a file back that an earlier line matched. A

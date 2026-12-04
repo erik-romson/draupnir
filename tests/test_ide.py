@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import json
+import platform
+import plistlib
 import time
 from pathlib import Path
 
@@ -11,6 +13,7 @@ import pytest
 from conftest import Env
 from helpers import cmux_calls, logger, sh, write_stub_cmux
 
+import draupnir.ide as ide_module
 from draupnir.cli import main
 from draupnir.cmux import CreatedWorkspace, in_cmux, open_cmux_workspace
 from draupnir.config import Config, IdeConfig
@@ -101,6 +104,7 @@ def test_ide_command_for_an_android_project_reads_its_own_variable_and_key(
 
     monkeypatch.delenv("DRAUPNIR_STUDIO")
     monkeypatch.setenv("PATH", "/does-not-exist")
+    monkeypatch.setattr(ide_module, "_mac_app_folders", _no_app_folders)
     with pytest.raises(OperationError) as exc_info:
         ide_command(android, Config())
     assert "Android Studio" in str(exc_info.value)
@@ -134,10 +138,82 @@ def test_ide_command_finds_the_toolbox_script(env: Env, monkeypatch: pytest.Monk
     assert ide_command(env.main, Config()) == [str(script)]
 
 
+def _no_app_folders() -> list[Path]:
+    return []
+
+
+def _make_app(folder: Path, name: str, version: str | None = None) -> Path:
+    """An app bundle with an Info.plist, as macOS installs it."""
+    contents = folder / name / "Contents"
+    contents.mkdir(parents=True)
+    info = {} if version is None else {"CFBundleShortVersionString": version}
+    (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+    return folder / name
+
+
+def _android_project(env: Env) -> Path:
+    android = env.tmp / "android"
+    android.mkdir()
+    (android / "build.gradle.kts").write_text('plugins { id("com.android.application") }\n')
+    return android
+
+
+mac_only = pytest.mark.skipif(platform.system() != "Darwin", reason="app bundles are macOS only")
+
+
+@mac_only
+def test_ide_command_finds_an_app_bundle_named_after_its_version(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", "/does-not-exist")
+    apps = env.tmp / "Applications"
+    monkeypatch.setattr(ide_module, "_mac_app_folders", lambda: [env.tmp / "none", apps])
+    app = _make_app(apps, "Android Studio Rabbit 2 2026.2.2 Patch 1.app", "2026.2")
+
+    assert ide_command(_android_project(env), Config()) == ["open", "-na", str(app), "--args"]
+
+
+@mac_only
+def test_ide_command_prefers_the_usual_app_name_then_the_highest_version(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", "/does-not-exist")
+    apps = env.tmp / "Applications"
+    monkeypatch.setattr(ide_module, "_mac_app_folders", lambda: [apps])
+    _make_app(apps, "PyCharm 2024.3.6.app", "2024.3.6")
+    newer = _make_app(apps, "PyCharm 2026.1.app", "2026.1")
+    _make_app(apps, "PyCharm broken.app")
+    python = env.tmp / "python"
+    python.mkdir()
+    (python / "pyproject.toml").write_text("")
+
+    assert ide_command(python, Config()) == ["open", "-na", str(newer), "--args"]
+
+    usual = _make_app(apps, "PyCharm.app", "2025.1")
+    assert ide_command(python, Config()) == ["open", "-na", str(usual), "--args"]
+
+
+@mac_only
+def test_ide_command_missing_names_the_places_it_searched(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", "/does-not-exist")
+    monkeypatch.setattr(ide_module, "_mac_app_folders", _no_app_folders)
+
+    with pytest.raises(OperationError) as exc_info:
+        ide_command(_android_project(env), Config())
+
+    message = str(exc_info.value)
+    assert message.startswith("draupnir found no launcher for Android Studio.")
+    assert "studio on PATH" in message
+    assert "Android Studio*.app in /Applications and ~/Applications" in message
+
+
 def test_ide_command_missing_gives_a_message_that_names_the_variable(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PATH", "/does-not-exist")
+    monkeypatch.setattr(ide_module, "_mac_app_folders", _no_app_folders)
 
     with pytest.raises(OperationError) as exc_info:
         ide_command(env.main, Config())

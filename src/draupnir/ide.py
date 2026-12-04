@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import os
 import platform
+import plistlib
+import re
 import shlex
 import shutil
 import subprocess
@@ -19,6 +21,10 @@ _MAC_APPS = {
     "studio": ("Android Studio.app", "Android Studio Preview.app"),
     "pycharm": ("PyCharm.app", "PyCharm Professional Edition.app", "PyCharm CE.app"),
 }
+
+# The start of every app bundle name of an IDE. JetBrains Toolbox and the IDE's own updater
+# can name a bundle after its version, such as "Android Studio Rabbit 2 2026.2.2 Patch 1.app".
+_MAC_APP_PREFIXES = {"idea": "IntelliJ IDEA", "studio": "Android Studio", "pycharm": "PyCharm"}
 
 # The variables that hold the editor of the config file, in the order they are read.
 _EDITOR_VARIABLES = ("DRAUPNIR_EDITOR", "VISUAL", "EDITOR")
@@ -86,14 +92,51 @@ def _from_path_or_toolbox(kind: str) -> list[str] | None:
     return None
 
 
+def _mac_app_folders() -> list[Path]:
+    """The folders that hold app bundles on macOS."""
+    return [Path("/Applications"), Path.home() / "Applications"]
+
+
+def _bundle_version(app: Path) -> tuple[int, ...]:
+    """The version of an app bundle as numbers, from CFBundleShortVersionString in its
+    Info.plist. An unreadable or missing version is the empty tuple, which sorts first."""
+    try:
+        with (app / "Contents" / "Info.plist").open("rb") as file:
+            version = plistlib.load(file).get("CFBundleShortVersionString", "")
+    except (OSError, plistlib.InvalidFileException, ValueError):
+        return ()
+    if not isinstance(version, str):
+        return ()
+    return tuple(int(part) for part in re.findall(r"\d+", version))
+
+
 def _from_mac_apps(kind: str) -> list[str] | None:
+    """The app bundle of the IDE in /Applications or ~/Applications.
+
+    A bundle with one of the usual names wins. Otherwise every bundle whose name starts with
+    the IDE's name counts, and the one with the highest version wins.
+    """
     if platform.system() != "Darwin":
         return None
-    for base in (Path("/Applications"), Path.home() / "Applications"):
+    folders = _mac_app_folders()
+    for base in folders:
         for app in _MAC_APPS[kind]:
             if (base / app).exists():
-                return ["open", "-na", str(base / app), "--args"]
-    return None
+                return _open_app(base / app)
+    candidates = [
+        app
+        for base in folders
+        if base.is_dir()
+        for app in base.glob(f"{_MAC_APP_PREFIXES[kind]}*.app")
+    ]
+    if not candidates:
+        return None
+    newest = max(candidates, key=lambda app: (_bundle_version(app), app.name))
+    return _open_app(newest)
+
+
+def _open_app(app: Path) -> list[str]:
+    return ["open", "-na", str(app), "--args"]
 
 
 def _configured_command(kind: str, config: Config) -> str | None:
@@ -116,8 +159,8 @@ def ide_command(folder: Path, config: Config) -> list[str]:
     The order is: the DRAUPNIR_IDEA, DRAUPNIR_STUDIO or DRAUPNIR_PYCHARM environment variable,
     then ide.java, ide.android or ide.python from the config, then idea, studio or pycharm on
     PATH or in the JetBrains Toolbox scripts folder, then the app bundles in /Applications and
-    ~/Applications on macOS. The
-    environment variable comes before the config, because it is this machine's own value
+    ~/Applications on macOS, also those named after their version. The environment variable
+    comes before the config, because it is this machine's own value
     (D25). A configured command is split with shlex.split, so a path with spaces works when
     it is quoted.
 
@@ -139,9 +182,12 @@ def ide_command(folder: Path, config: Config) -> list[str]:
     if found is not None:
         return found
 
+    searched = f"It looked for {kind} on PATH and in the JetBrains Toolbox scripts"
+    if platform.system() == "Darwin":
+        searched += f", and for {_MAC_APP_PREFIXES[kind]}*.app in /Applications and ~/Applications"
     raise OperationError(
-        f"draupnir found no launcher for {_NAMES[kind]}. Set {_VARIABLES[kind]} to the "
-        f"command that starts it, for example {kind}, or set {_CONFIG_KEYS[kind]} in "
+        f"draupnir found no launcher for {_NAMES[kind]}. {searched}. Set {_VARIABLES[kind]} "
+        f"to the command that starts it, for example {kind}, or set {_CONFIG_KEYS[kind]} in "
         "draupnir.toml."
     )
 
