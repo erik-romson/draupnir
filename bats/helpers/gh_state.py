@@ -10,6 +10,7 @@ Commands:
 - `build <sha> <result>`: what GitHub answers for that commit, where result is success,
   failure, pending or none.
 - `pull-requests`: one line per pull request, with its number, head, base and state.
+- `add-pr <head> <base>`: an open pull request from head into base, as a colleague can open.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ _POLLS = {
     "none": [Poll()],
 }
 
-_USAGE = "Give one of: reset, build <sha> <result>, pull-requests."
+_USAGE = "Give one of: reset, build <sha> <result>, pull-requests, add-pr <head> <base>."
 
 
 def _fake() -> FakeGh:
@@ -62,6 +63,10 @@ def main(argv: list[str]) -> int:
                 f"{pull_request.number} {pull_request.head} "
                 f"{pull_request.base} {pull_request.state}"
             )
+        return 0
+    if command == "add-pr" and len(arguments) == 2:
+        head, base = arguments
+        print(fake.add_pr(head, base))
         return 0
     raise SystemExit(f"gh_state: '{' '.join(argv)}' is not a known call. {_USAGE}")
 

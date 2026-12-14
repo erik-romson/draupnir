@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from draupnir import maven
+from draupnir import maven, remote_branch
 from draupnir.config import CONFIG_FILE_NAME, load_config
 from draupnir.errors import OperationError
 from draupnir.runner import FETCH_TIMEOUT_SECONDS, CommandError, LogFn, git, git_network
@@ -306,6 +306,10 @@ def _toml_template(url: str | None) -> str:
 # fast-forward-needs-green-build = true
 # After a merged pull request, ask whether to remove the clone.
 # offer-remove-after-merge = true
+# Remove also deletes the clone's branch on GitHub, but only when the default branch has
+# every change of it and no open pull request uses it. This also applies to remove --yes.
+# Set to false to keep the branch. The dashboard then starts the checkbox unchecked.
+# delete-remote-branch = true
 
 [ui]
 # Read the status of every clone again after this many seconds. 0 turns it off.
@@ -1290,6 +1294,7 @@ def remove_clone(
     force: bool,
     log: LogFn,
     before_delete: Callable[[], None] | None = None,
+    delete_remote_branch: bool = False,
 ) -> None:
     """Deletes a clone, with its .m2repo and local files, when no work would be lost (R7).
 
@@ -1305,6 +1310,11 @@ def remove_clone(
     callers close the clone's terminal there, so a program in it cannot write into the folder
     while it is deleted. A removal that is refused never calls it. This module does not close
     the terminal itself, because the cmux module imports this one.
+
+    With delete_remote_branch, it also deletes the clone's branch on GitHub, after the copy
+    of the kept files and before before_delete (R33, D65). It does so only when the removal is
+    not forced and the branch is safe to delete. A branch that is kept never stops the
+    removal, and the output always says what happened to it.
     """
     folder = check_removable(ws, folder)
 
@@ -1333,6 +1343,9 @@ def remove_clone(
         log(f"Nothing in {folder} is missing on GitHub.")
 
     _keep_files_of(ws, folder, log)
+    remote_branch.settle_remote_branch(
+        ws, folder, delete=delete_remote_branch, forced=force, log=log
+    )
     if before_delete is not None:
         before_delete()
     log(f"Deleting {folder}. A large .m2repo can take a while.")

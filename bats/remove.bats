@@ -194,3 +194,88 @@ close_count() {
     kept="$(find "$ROOT/removed" -name plan.md)"
     assert_equal "$(cat "$kept")" "the plan"
 }
+
+# ----- The branch on GitHub (R33, D65) --------------------------------------------------------
+
+# Pushes the clone's branch with a commit, and lets main on GitHub take it, as a merge would.
+merged_on_github() {
+    local clone=$1 branch=$2
+    commit_fixture "$clone" edits/note "Add a note on $branch" > /dev/null
+    git -C "$clone" push -q -u origin "$branch"
+    git -C "$clone" push -q origin "$branch:main"
+}
+
+@test "remove --yes deletes a branch on GitHub that main already has, and says so" {
+    merged_on_github "$CLONE" feature-a
+
+    run draupnir remove feature-a --yes
+    assert_success
+    assert_output --partial "Deleted the branch feature-a on GitHub."
+
+    assert_dir_not_exist "$CLONE"
+    refute_branch_on_github feature-a
+}
+
+@test "remove keeps a branch on GitHub that main does not have yet" {
+    commit_fixture "$CLONE" edits/note "Add a note" > /dev/null
+    git -C "$CLONE" push -q -u origin feature-a
+
+    run draupnir remove feature-a --yes
+    assert_success
+
+    assert_dir_not_exist "$CLONE"
+    assert_branch_on_github feature-a
+}
+
+@test "remove keeps a merged branch that an open pull request uses" {
+    merged_on_github "$CLONE" feature-a
+    gh_state add-pr feature-a develop
+
+    run draupnir remove feature-a --yes
+    assert_success
+
+    assert_dir_not_exist "$CLONE"
+    assert_branch_on_github feature-a
+}
+
+@test "remove --keep-remote-branch keeps a merged branch on GitHub" {
+    merged_on_github "$CLONE" feature-a
+
+    run draupnir remove feature-a --yes --keep-remote-branch
+    assert_success
+
+    assert_dir_not_exist "$CLONE"
+    assert_branch_on_github feature-a
+}
+
+@test "delete-remote-branch = false keeps a merged branch on GitHub" {
+    merged_on_github "$CLONE" feature-a
+    set_config actions "delete-remote-branch = false"
+
+    run draupnir remove feature-a --yes
+    assert_success
+
+    assert_dir_not_exist "$CLONE"
+    assert_branch_on_github feature-a
+}
+
+@test "remove --delete-remote-branch overrides delete-remote-branch = false" {
+    merged_on_github "$CLONE" feature-a
+    set_config actions "delete-remote-branch = false"
+
+    run draupnir remove feature-a --yes --delete-remote-branch
+    assert_success
+
+    assert_dir_not_exist "$CLONE"
+    refute_branch_on_github feature-a
+}
+
+@test "remove --force keeps the branch on GitHub" {
+    merged_on_github "$CLONE" feature-a
+
+    run draupnir remove feature-a --yes --force
+    assert_success
+
+    assert_dir_not_exist "$CLONE"
+    assert_branch_on_github feature-a
+}

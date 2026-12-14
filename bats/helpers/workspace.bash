@@ -166,7 +166,7 @@ draupnir_in() {
 # ----- The fake gh --------------------------------------------------------------------------
 
 # Drives the fake gh: 'gh_state reset', 'gh_state build <sha> <result>' with success, failure,
-# pending or none, and 'gh_state pull-requests'.
+# pending or none, 'gh_state pull-requests', and 'gh_state add-pr <head> <base>'.
 gh_state() {
     PYTHONPATH="$PROJECT_ROOT/tests" "$VENV_PYTHON" "$GH_STATE_COMMAND" "$@"
 }

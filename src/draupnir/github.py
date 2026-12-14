@@ -740,13 +740,8 @@ def auto_merge_allowed(repo: Path) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
-def find_open_pr(repo: Path, branch: str, base: str) -> PullRequest | None:
-    """The open pull request from branch into base, or None when there is none.
-
-    GitHub allows one open pull request per head and base branch. A pull request from branch
-    into another base, for example a release branch, is never returned. When gh lists one
-    anyway, this raises, so the flow never reuses or merges it.
-    """
+def _read_open_prs(repo: Path, branch: str, *base_args: str) -> list[PullRequest]:
+    """The open pull requests with branch as their head, from gh pr list."""
     command = "pr list"
     data = _gh_read(
         repo,
@@ -755,8 +750,7 @@ def find_open_pr(repo: Path, branch: str, base: str) -> PullRequest | None:
         "list",
         "--head",
         branch,
-        "--base",
-        base,
+        *base_args,
         "--state",
         "open",
         "--json",
@@ -778,6 +772,17 @@ def find_open_pr(repo: Path, branch: str, base: str) -> PullRequest | None:
                 base=_str_field(repo, obj, "baseRefName", command),
             )
         )
+    return prs
+
+
+def find_open_pr(repo: Path, branch: str, base: str) -> PullRequest | None:
+    """The open pull request from branch into base, or None when there is none.
+
+    GitHub allows one open pull request per head and base branch. A pull request from branch
+    into another base, for example a release branch, is never returned. When gh lists one
+    anyway, this raises, so the flow never reuses or merges it.
+    """
+    prs = _read_open_prs(repo, branch, "--base", base)
     for pr in prs:
         if pr.base != base:
             raise OperationError(
@@ -786,6 +791,15 @@ def find_open_pr(repo: Path, branch: str, base: str) -> PullRequest | None:
                 f"it. Check the pull request at {pr.url}, update gh, and try again."
             )
     return prs[0] if prs else None
+
+
+def open_prs_with_head(repo: Path, branch: str) -> list[PullRequest]:
+    """Every open pull request that has branch as its head, into any base branch.
+
+    A removal asks this before it deletes the branch on GitHub, because the delete would close
+    each of them (D65).
+    """
+    return _read_open_prs(repo, branch)
 
 
 def create_pr(repo: Path, branch: str, base: str, log: LogFn) -> PullRequest:

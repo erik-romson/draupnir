@@ -43,7 +43,8 @@ in the [user guide](guide.md#concepts).
   git does not show them and they cannot be committed by accident.
 - **R7.** Removing a clone deletes the folder, including `.m2repo` and the local files. It
   refuses when the clone has uncommitted changes, stashed changes, or commits on the branch it
-  has checked out that are not on GitHub, unless forced.
+  has checked out that are not on GitHub, unless forced. It can also delete the clone's branch
+  on GitHub (R33).
 
 ### Maven
 
@@ -149,6 +150,13 @@ in the [user guide](guide.md#concepts).
   names that work in detail: each file with changes or that git does not track, the stashes, an
   operation in progress, and the commits of the checked-out branch with their subjects. A
   refused removal names the same files and commits in its output.
+- **R33.** A removal also deletes the clone's branch on GitHub when that loses nothing. The
+  remove dialog has a checkbox for it, checked by default, and `actions.delete-remote-branch`
+  sets the default. The command line follows the key, and `--keep-remote-branch` and
+  `--delete-remote-branch` override it. The delete happens only when the removal is not forced,
+  the default branch has every change of the branch on GitHub, no other clone uses the branch,
+  and no open pull request has it as its head. A push made after the fetch stops it. A branch
+  that is kept never stops the removal, and the output says what happened to the branch.
 
 ## Things outside this tool
 

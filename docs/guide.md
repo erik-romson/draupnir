@@ -144,6 +144,13 @@ attach line and the todo pane are draupnir's. Close the workspace in cmux yourse
 that belongs to another folder is never closed. A failure to close anything is logged and never
 stops the removal.
 
+`remove` also deletes the clone's branch on GitHub, when the default branch has every change of
+it and no open pull request uses it. This is new, and it also happens with `--yes`. The question
+on a terminal says what happens to the branch, and so does the output. `--keep-remote-branch`
+keeps it, and `--delete-remote-branch` deletes it when `actions.delete-remote-branch` is false.
+`--force` always keeps it. `pr` takes the same two flags for the removal after a merge. See
+[The branch on GitHub](configuration.md#the-branch-on-github).
+
 **Claude Code.** Run `claude` inside a feature clone, so the session sees only that clone. draupnir
 never asks a question without a terminal. Pass `--yes` to `remove`, `ff-main` and `pr`.
 
@@ -170,6 +177,11 @@ Select a row and press a button. Fast-forward main and Pull request and merge ne
 branch, so they are disabled for `main/` and for a clone that sits on the default branch. Remove
 clone is disabled for `main/` alone, and removes a clone on any branch. Actions that change the
 default branch or delete a folder ask first. Only one action runs at a time.
+
+The remove dialog has a checkbox, "Also delete the branch <name> on GitHub", when the clone's
+branch is on GitHub. It is checked by default, and space toggles it once Tab has reached it. The
+line under it says whether the default branch has every change of the branch, as of the last
+fetch. When it does not, the checkbox is unchecked and disabled, and the line says why.
 
 "Push and follow build" is the exception. It pushes, which takes seconds, and then follows the
 build in the background. The buttons are free again at once, so you can work on another clone

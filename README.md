@@ -119,6 +119,13 @@ Delete /work/shop/feature-login with its .m2repo and local files?
 is deleted, into `removed/` next to `main/`. See
 [Removing a clone](docs/configuration.md#removing-a-clone).
 
+**Changed: remove deletes a merged branch on GitHub.** A removal now also deletes the clone's
+branch on GitHub, when the default branch has every change of it and no open pull request uses
+it. This includes `draupnir remove --yes` in a script. The dashboard shows it as a checkbox in the
+remove dialog, checked by default. Set `delete-remote-branch = false` under `[actions]`, or pass
+`--keep-remote-branch`, to keep the branch as before. A forced removal always keeps it. See
+[The branch on GitHub](docs/configuration.md#the-branch-on-github).
+
 A removal also stops while the branch the clone has checked out holds commits GitHub does not
 have. The other local branches in the clone, such as a backup kept before a rebase, go with it,
 and the question before the removal names them. See
@@ -244,7 +251,7 @@ The tab of a clone gets its attach line the same way, so it joins the clone's se
 | `build [folder]` | Read the build result once |
 | `ff-main [folder]` | Push the clone's head to the main branch, after a green build |
 | `pr [folder] [--remove\|--keep]` | Push, open a pull request, wait for the build, merge |
-| `remove [folder] [--force]` | Delete a clone after checking for unsaved work |
+| `remove [folder] [--force] [--keep-remote-branch]` | Delete a clone after checking for unsaved work, and its merged branch on GitHub |
 | `open [folder]` | Start the IDE in a clone |
 
 `draupnir --help` lists the commands, and `draupnir <command> --help` shows the options of one

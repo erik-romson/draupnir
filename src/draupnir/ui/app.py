@@ -44,6 +44,7 @@ from draupnir.operations import (
     rebase_on_main,
     recheck_build,
 )
+from draupnir.remote_branch import RemoteBranch, read_remote_branch
 from draupnir.runner import LogFn
 from draupnir.setup import (
     folder_for_branch,
@@ -58,6 +59,7 @@ from draupnir.ui.confirm import ConfirmScreen
 from draupnir.ui.newclone import NewCloneView
 from draupnir.ui.output import OutputArea
 from draupnir.ui.projects import ProjectsView
+from draupnir.ui.remove import RemoveChoice, RemoveScreen
 from draupnir.workspace import Workspace
 
 # An action. It returns None, or a BuildState when it waited for a build. A returned build
@@ -65,6 +67,7 @@ from draupnir.workspace import Workspace
 Operation = Callable[[LogFn, threading.Event], object]
 ConflictCallback = Callable[[list[str]], None]
 AnswerCallback = Callable[[bool | None], None]
+RemovalCallback = Callable[[RemoveChoice | None], None]
 BuildCallback = Callable[[BuildState], None]
 SuccessCallback = Callable[[object], None]
 
@@ -1057,9 +1060,9 @@ class DraupnirApp(App[None]):
         )
 
     def _offer_remove_after_merge(self, folder: Path, name: str) -> None:
-        def answered(yes: bool | None) -> None:
-            if yes:
-                self._start_removal(folder, name)
+        def answered(choice: RemoveChoice | None) -> None:
+            if choice is not None:
+                self._start_removal(folder, name, choice.delete_remote_branch)
 
         self._ask_about_removal(
             f"The branch is merged. Remove the clone {name}?\n\n"
@@ -1069,11 +1072,12 @@ class DraupnirApp(App[None]):
         )
 
     @work(thread=True, group="remove-question", exit_on_error=False)
-    def _ask_about_removal(self, question: str, folder: Path, answered: AnswerCallback) -> None:
+    def _ask_about_removal(self, question: str, folder: Path, answered: RemovalCallback) -> None:
         """Asks question about the removal of folder, with the lines about what goes with it.
 
         The lines name the files git ignores, which no other check sees (R30), then the local
-        branches the removal does not read (R31), and then the clone's terminal session. They
+        branches the removal does not read (R31), and then the clone's terminal session. The
+        clone's branch on GitHub is read too, for the checkbox that deletes it (R33). These
         all read the disk, and cmux can be slow, so they are read in this worker thread. The
         dialog opens when they are read. No call raises, so the dialog always opens.
         """
@@ -1082,26 +1086,39 @@ class DraupnirApp(App[None]):
             *other_branches_note(folder),
             *session_note(folder),
         ]
-        self._call_ui(self._show_removal_question, question, lines, answered)
+        branch = read_remote_branch(self.ws, folder)
+        self._call_ui(self._show_removal_question, question, lines, branch, answered)
 
     def _show_removal_question(
-        self, question: str, lines: list[str], answered: AnswerCallback
+        self,
+        question: str,
+        lines: list[str],
+        branch: RemoteBranch | None,
+        answered: RemovalCallback,
     ) -> None:
         if lines:
-            # ConfirmScreen shows markup, and a program name such as [x] must show as it is.
+            # RemoveScreen shows markup, and a program name such as [x] must show as it is.
             question += "\n\n" + "\n".join(escape(line) for line in lines)
-        self.push_screen(ConfirmScreen(question), answered)
+        checked = self.ws.config.actions.delete_remote_branch
+        self.push_screen(RemoveScreen(question, branch, checked), answered)
 
-    def _start_removal(self, folder: Path, name: str) -> None:
+    def _start_removal(self, folder: Path, name: str, delete_remote_branch: bool) -> None:
         """Removes folder as a new action, with every safety check and without force (R7).
 
         The clone's terminal session is closed after the checks passed and before the delete.
+        With delete_remote_branch, the removal also deletes the branch on GitHub when that
+        loses nothing (R33).
         """
         ws = self.ws
 
         def operation(log: LogFn, _cancel: threading.Event) -> None:
             remove_clone(
-                ws, folder, False, log, before_delete=lambda: close_clone_terminal(folder, log)
+                ws,
+                folder,
+                False,
+                log,
+                before_delete=lambda: close_clone_terminal(folder, log),
+                delete_remote_branch=delete_remote_branch,
             )
 
         self.start(f"Remove {name}", operation)
@@ -1119,9 +1136,9 @@ class DraupnirApp(App[None]):
         folder = selected.folder
         name = selected.name
 
-        def confirmed(yes: bool | None) -> None:
-            if yes:
-                self._start_removal(folder, name)
+        def confirmed(choice: RemoveChoice | None) -> None:
+            if choice is not None:
+                self._start_removal(folder, name, choice.delete_remote_branch)
 
         self._ask_about_removal(
             f"Delete the folder {name}?\n\n"

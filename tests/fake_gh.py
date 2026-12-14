@@ -14,7 +14,7 @@ The fake knows these calls:
 - `gh api rate_limit`
 - `gh api repos/{owner}/{repo}`, with `allow_auto_merge`
 - `gh repo view --json rebaseMergeAllowed`
-- `gh pr list --head <branch> --base <branch> --state open --json <fields>`
+- `gh pr list --head <branch> [--base <branch>] --state open --json <fields>`
 - `gh pr create --base <branch> --head <branch> --fill`
 - `gh pr view <number> --json <fields>`
 - `gh pr merge <number> --rebase [--auto] --match-head-commit <sha>`

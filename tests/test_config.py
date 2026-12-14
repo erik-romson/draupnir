@@ -27,6 +27,7 @@ def test_empty_config_gives_defaults(tmp_path: Path) -> None:
     assert config.actions.fast_forward_main is True
     assert config.actions.fast_forward_needs_green_build is True
     assert config.actions.offer_remove_after_merge is True
+    assert config.actions.delete_remote_branch is True
     assert config.ui.refresh_seconds == 10
     assert config.ui.cmux_status is True
     assert config.ide.java is None
@@ -60,6 +61,7 @@ timeout-seconds = 900
 fast-forward-main = false
 fast-forward-needs-green-build = false
 offer-remove-after-merge = false
+delete-remote-branch = false
 
 [ui]
 refresh-seconds = 2
@@ -91,6 +93,7 @@ resume-dashboard = false
     assert config.actions.fast_forward_main is False
     assert config.actions.fast_forward_needs_green_build is False
     assert config.actions.offer_remove_after_merge is False
+    assert config.actions.delete_remote_branch is False
     assert config.ui.refresh_seconds == 2
     assert config.ui.cmux_status is False
     assert config.ide.java == "idea-custom"
@@ -246,3 +249,14 @@ python = "pycharm-from-file"
     assert config.ide.java == "idea-from-env"
     assert config.ide.android == "studio-from-env"
     assert config.ide.python == "pycharm-from-env"
+
+
+def test_config_rejects_a_delete_remote_branch_that_is_not_a_boolean(tmp_path: Path) -> None:
+    _write(tmp_path, '[actions]\ndelete-remote-branch = "yes"\n')
+
+    with pytest.raises(OperationError) as exc_info:
+        load_config(tmp_path)
+
+    message = str(exc_info.value)
+    assert "actions.delete-remote-branch" in message
+    assert "is not a boolean" in message

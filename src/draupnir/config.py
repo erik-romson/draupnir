@@ -44,6 +44,8 @@ class ActionsConfig:
     fast_forward_main: bool = True
     fast_forward_needs_green_build: bool = True
     offer_remove_after_merge: bool = True
+    # Remove also deletes the clone's branch on GitHub, when the default branch has it all.
+    delete_remote_branch: bool = True
 
 
 @dataclass(frozen=True)
@@ -225,7 +227,12 @@ def _load_actions(data: dict[str, Any]) -> ActionsConfig:
     _check_keys(
         "actions",
         data,
-        ["fast-forward-main", "fast-forward-needs-green-build", "offer-remove-after-merge"],
+        [
+            "fast-forward-main",
+            "fast-forward-needs-green-build",
+            "offer-remove-after-merge",
+            "delete-remote-branch",
+        ],
     )
     return ActionsConfig(
         fast_forward_main=_bool("actions", "fast-forward-main", data, True),
@@ -233,6 +240,7 @@ def _load_actions(data: dict[str, Any]) -> ActionsConfig:
             "actions", "fast-forward-needs-green-build", data, True
         ),
         offer_remove_after_merge=_bool("actions", "offer-remove-after-merge", data, True),
+        delete_remote_branch=_bool("actions", "delete-remote-branch", data, True),
     )
 
 

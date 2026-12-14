@@ -899,7 +899,9 @@ def test_pr_command_names_the_session_when_it_asks_to_remove_the_clone(
     assert questions == [
         f"The branch is merged. Remove the clone {folder.name}?\n"
         f"  Its terminal session {name} is open, with no client attached.\n"
-        "  The session is closed together with the clone. [y/N] "
+        "  The session is closed together with the clone.\n"
+        "  It also deletes the branch feature/pr-cli-ask on GitHub. Use --keep-remote-branch "
+        "to keep it. [y/N] "
     ]
     assert not folder.exists()
     assert ["local-tmux", "close", name] in cmux_calls(calls)

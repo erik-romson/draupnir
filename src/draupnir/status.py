@@ -110,23 +110,21 @@ def reset_comparison_cache() -> None:
     _comparison_cache.clear()
 
 
-def _main_has_every_change(folder: Path, main_ref: str, ahead_main: int, head: str | None) -> bool:
-    """True when main_ref already has every change the checked out branch has (D59).
+def main_has_every_change(folder: Path, main_ref: str, sha: str) -> bool:
+    """True when main_ref already has every change of the commit sha and its history (D59).
 
-    A branch that is ahead of main by no commit at all has nothing main could be missing, and
-    then no git runs. Otherwise the commits are compared by their change and not by their name,
-    the way D21 compares them before a removal, because a merge on GitHub gives the same change
-    a new commit. Merge commits are left out: a merge carries no change of its own.
+    The commits are compared by their change and not by their name, the way D21 compares them
+    before a removal, because a merge on GitHub gives the same change a new commit. Merge
+    commits are left out: a merge carries no change of its own. sha can be the head of the
+    clone, or the branch on GitHub as the last fetch saw it (D65).
 
     The answer depends on nothing but the two commits, so it is read once for each pair.
     """
-    if ahead_main == 0:
-        return True
     main_sha = git(folder, "rev-parse", "--verify", "--quiet", main_ref, check=False).stdout.strip()
-    if head is None or not main_sha:
+    if not main_sha:
         return False
 
-    key = (str(folder), head, main_sha)
+    key = (str(folder), sha, main_sha)
     answered = _comparison_cache.get(key)
     if answered is not None:
         return answered
@@ -138,7 +136,7 @@ def _main_has_every_change(folder: Path, main_ref: str, ahead_main: int, head: s
         "--cherry-pick",
         "--right-only",
         "--no-merges",
-        f"{main_sha}...HEAD",
+        f"{main_sha}...{sha}",
         check=False,
     )
     answered = result.code == 0 and result.stdout.strip() == "0"
@@ -173,9 +171,13 @@ def _finished(ws: Workspace, status: ProjectStatus) -> bool:
         return False
     if _has_stash(status.folder):
         return False
-    return _main_has_every_change(
-        status.folder, f"origin/{ws.main_branch()}", status.ahead_main, status.head
-    )
+    # A branch that is ahead of main by no commit at all has nothing main could be missing,
+    # and then no git runs.
+    if status.ahead_main == 0:
+        return True
+    if status.head is None:
+        return False
+    return main_has_every_change(status.folder, f"origin/{ws.main_branch()}", status.head)
 
 
 def read_status(ws: Workspace, path: Path) -> ProjectStatus:

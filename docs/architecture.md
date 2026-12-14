@@ -12,6 +12,7 @@ src/draupnir/
   setup.py        init, new clone, prepare, unsaved work, remove
   maven.py        Maven version check and .mvn/maven.config
   status.py       reads the git state of a clone without locks
+  remote_branch.py  the checks and the delete of a clone's branch on GitHub, at a removal
   github.py       gh login check, build state, waiting for builds, pull requests
   operations.py   fetch, rebase, push, fast-forward main, the pull request flow
   ide.py          finds and starts IntelliJ IDEA, Android Studio or PyCharm
@@ -22,6 +23,7 @@ src/draupnir/
     projects.py   the Projects tab
     newclone.py   the New clone tab
     confirm.py    the yes/no dialog
+    remove.py     the remove dialog, with the checkbox for the branch on GitHub
     output.py     the output area with "Stop waiting"
 ```
 
@@ -34,6 +36,8 @@ The CLI and the dashboard call the same functions. Only `ui/` imports Textual.
 - A function that waits takes `cancel: threading.Event`.
 - `setup.py` and `operations.py` take a `Workspace`, which holds the `Config`.
 - Only `config.py`, `ide.py` and `cmux.py` read the environment.
+- `remote_branch.py` is the only module that `setup.py` reaches `github.py` through. It must not
+  import `setup.py`, because `setup.py` imports it.
 
 ## Terminal sessions
 

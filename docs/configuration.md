@@ -55,6 +55,12 @@ fast-forward-main = true
 fast-forward-needs-green-build = true
 # After a merged pull request, ask whether to remove the clone.
 offer-remove-after-merge = true
+# Remove also deletes the clone's branch on GitHub. It does so only when the default branch
+# has every change of the branch and no open pull request uses it. The default true applies
+# to the dashboard, to draupnir remove, also with --yes, and to the remove after a merge.
+# Set it to false to keep the branch. --keep-remote-branch and --delete-remote-branch
+# override it for one run.
+delete-remote-branch = true
 
 [ui]
 # Read the status again after this many seconds. 0 turns it off. The timer never fetches.
@@ -145,6 +151,36 @@ have, not the files you asked to keep.
 A plan written for a change belongs with the change once the work is done: in the issue it was
 written for, or in the commit history. `removed/` is the safety net for the day the clone goes
 before that happened.
+
+### The branch on GitHub
+
+A removal also deletes the clone's branch on GitHub. This is new: before, `remove` never changed
+anything on GitHub. With the default `delete-remote-branch = true`, `draupnir remove --yes`, a
+removal without a terminal, and `pr --remove` delete a merged branch without asking about it.
+Set `delete-remote-branch = false` under `[actions]` to keep the old behaviour.
+
+The delete loses nothing. After its fetch, the removal deletes the branch only when all of these
+hold:
+
+- the removal is not forced, because a forced removal does not fetch;
+- the branch has an upstream on origin, and that upstream is not a main branch of the workspace;
+- the default branch has every change of the branch on GitHub, also of commits that someone
+  else pushed. A branch that GitHub merged with "rebase and merge" counts as merged;
+- no other clone in the workspace has the branch checked out or tracks it;
+- no open pull request has the branch as its head. When `gh` cannot answer, the branch is kept.
+
+The push has a lease on the commit that the fetch saw, so a push made after the fetch makes
+GitHub refuse the delete. A branch that is kept never stops the removal. The output says what
+happened in one line:
+
+```
+Deleted the branch feature-login on GitHub.
+Kept the branch feature-login on GitHub. main does not have every change of the branch feature-login yet.
+```
+
+After a delete that failed, it adds the command to run later, `git push origin --delete
+<branch>`. On the command line, `--keep-remote-branch` and `--delete-remote-branch` override the
+key for one run. In the dashboard, the key sets whether the checkbox starts checked.
 
 ### Which branch a removal reads
 

@@ -25,6 +25,7 @@ from draupnir.operations import (
     require_feature_branch,
     require_ready,
 )
+from draupnir.remote_branch import read_remote_branch
 from draupnir.runner import require_git
 from draupnir.setup import (
     check_removable,
@@ -110,12 +111,46 @@ def run_prepare(args: argparse.Namespace) -> int:
     return 0
 
 
-def _with_removal_notes(ws: Workspace, question: str, folder: Path, force: bool) -> str:
-    """The question with the lines about what the removal takes with it (rule C3, R30-R32).
+def wants_remote_branch_deleted(ws: Workspace, args: argparse.Namespace) -> bool:
+    """Whether the removal should delete the branch on GitHub: the flags, else the key (D65)."""
+    if args.keep_remote_branch:
+        return False
+    if args.delete_remote_branch:
+        return True
+    return ws.config.actions.delete_remote_branch
+
+
+def remote_branch_note(ws: Workspace, folder: Path, delete: bool, force: bool) -> list[str]:
+    """The line about the branch on GitHub, for the question before a removal (R33).
+
+    It is read against the last fetch, like the other lines (D32). The removal checks again
+    after its fetch. There is no line when the branch is not on GitHub.
+    """
+    branch = read_remote_branch(ws, folder)
+    if branch is None:
+        return []
+    if not delete:
+        return [f"It keeps the branch {branch.name} on GitHub."]
+    if force:
+        return [
+            f"It keeps the branch {branch.name} on GitHub, because a forced removal does not fetch."
+        ]
+    if not branch.deletable:
+        return [f"It keeps the branch {branch.name} on GitHub. {branch.reason}"]
+    return [
+        f"It also deletes the branch {branch.name} on GitHub. Use --keep-remote-branch to keep it."
+    ]
+
+
+def _with_removal_notes(
+    ws: Workspace, question: str, folder: Path, force: bool, delete_remote_branch: bool
+) -> str:
+    """The question with the lines about what the removal takes with it (rule C3, R30-R33).
 
     The lines name the work that a forced removal deletes, then the files git ignores, which
-    no other check sees, then the local branches the removal does not read, and then the
-    clone's terminal session. Without force, the removal refuses when work would be lost, so
+    no other check sees, then the local branches the removal does not read, then the clone's
+    terminal session, and then the branch on GitHub. Without force, the removal refuses when
+    work would be lost, so
     the first lines are left out. Each line is indented by two spaces, so confirm puts [y/N]
     after the last one. The caller adds the lines only when the question is really asked on a
     terminal. So --yes reads none of them, and the error of confirm without a terminal keeps a
@@ -126,6 +161,7 @@ def _with_removal_notes(ws: Workspace, question: str, folder: Path, force: bool)
         *ignored_files_note(ws, folder),
         *other_branches_note(folder),
         *cmux.session_note(folder),
+        *remote_branch_note(ws, folder, delete_remote_branch, force),
     ]
     return "\n".join([question, *(f"  {line}" for line in notes)])
 
@@ -134,14 +170,20 @@ def run_remove(args: argparse.Namespace) -> int:
     require_git()
     ws = Workspace.find(Path.cwd())
     folder = check_removable(ws, ws.resolve_folder(args.folder, Path.cwd()))
+    delete_remote_branch = wants_remote_branch_deleted(ws, args)
     question = f"Delete {folder} with its .m2repo and local files?"
     if not args.yes and sys.stdin.isatty():
-        question = _with_removal_notes(ws, question, folder, args.force)
+        question = _with_removal_notes(ws, question, folder, args.force, delete_remote_branch)
     if not confirm(question, args.yes):
         _log(f"Kept the clone {folder}. Nothing was deleted.")
         return 0
     remove_clone(
-        ws, folder, args.force, _log, before_delete=lambda: cmux.close_clone_terminal(folder, _log)
+        ws,
+        folder,
+        args.force,
+        _log,
+        before_delete=lambda: cmux.close_clone_terminal(folder, _log),
+        delete_remote_branch=delete_remote_branch,
     )
     return 0
 
@@ -290,6 +332,7 @@ def _remove_after_merge(ws: Workspace, folder: Path, args: argparse.Namespace) -
     it closes the clone's terminal session before the delete.
     """
     remove_command = f"draupnir remove {folder.name}"
+    delete_remote_branch = wants_remote_branch_deleted(ws, args)
     if args.keep:
         _log(f"Kept the clone {folder}.")
         return
@@ -298,13 +341,22 @@ def _remove_after_merge(ws: Workspace, folder: Path, args: argparse.Namespace) -
             _log(f"Kept the clone {folder}. Remove it later with: {remove_command}")
             return
         question = _with_removal_notes(
-            ws, f"The branch is merged. Remove the clone {folder.name}?", folder, force=False
+            ws,
+            f"The branch is merged. Remove the clone {folder.name}?",
+            folder,
+            force=False,
+            delete_remote_branch=delete_remote_branch,
         )
         if not confirm(question, False):
             _log(f"Kept the clone {folder}. Remove it later with: {remove_command}")
             return
     remove_clone(
-        ws, folder, False, _log, before_delete=lambda: cmux.close_clone_terminal(folder, _log)
+        ws,
+        folder,
+        False,
+        _log,
+        before_delete=lambda: cmux.close_clone_terminal(folder, _log),
+        delete_remote_branch=delete_remote_branch,
     )
 
 
@@ -348,6 +400,28 @@ def run_open(args: argparse.Namespace) -> int:
     command = open_ide(folder, ws.config)
     _log(f"Starting the IDE: {command}")
     return 0
+
+
+def _add_remote_branch_flags(parser: argparse.ArgumentParser) -> None:
+    """Adds --keep-remote-branch and --delete-remote-branch, which override the key (D65)."""
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--keep-remote-branch",
+        action="store_true",
+        help=(
+            "keep the clone's branch on GitHub. By default, a removal deletes it when the main "
+            "branch has every change of it and no open pull request uses it. The key "
+            "actions.delete-remote-branch sets the default"
+        ),
+    )
+    group.add_argument(
+        "--delete-remote-branch",
+        action="store_true",
+        help=(
+            "delete the clone's branch on GitHub when that loses nothing, also when "
+            "actions.delete-remote-branch is false. --force always keeps it"
+        ),
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -422,6 +496,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--force", action="store_true", help="delete even when work would be lost"
     )
     remove_parser.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    _add_remote_branch_flags(remove_parser)
     remove_parser.set_defaults(func=run_remove)
 
     status_parser = add_command("status", help="Print the status table as text.")
@@ -463,6 +538,7 @@ def build_parser() -> argparse.ArgumentParser:
     pr_remove_group.add_argument(
         "--keep", action="store_true", help="keep the clone after a merge, without asking"
     )
+    _add_remote_branch_flags(pr_parser)
     pr_parser.set_defaults(func=run_pr)
 
     open_parser = add_command("open", help="Start the IDE in a clone.")

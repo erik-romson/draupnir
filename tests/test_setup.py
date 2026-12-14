@@ -1431,3 +1431,186 @@ def test_the_remove_question_of_the_command_names_the_files_that_git_ignores(
 
     assert "  It holds 2.0 KB in 2 files that git ignores: notes/." in questions[0]
     assert folder.is_dir()
+
+
+# ----- The branch on GitHub (R33, D65) ------------------------------------------------
+
+
+def _merged_and_pushed(env: Env, branch: str) -> Path:
+    """A clone whose branch is on GitHub and in main on GitHub."""
+    _, log = logger()
+    folder = new_clone(env.ws(), branch, None, log)
+    commit(folder, f"{branch.replace('/', '-')}.txt", "merged\n", f"work on {branch}")
+    sh(folder, "git", "push", "-q", "-u", "origin", branch)
+    sh(folder, "git", "push", "-q", "origin", f"{branch}:main")
+    return folder
+
+
+def _branch_on_github(env: Env, branch: str) -> bool:
+    return sh(env.remote, "git", "branch", "--list", branch) != ""
+
+
+def test_remove_deletes_the_branch_on_github_before_it_closes_the_terminal(env: Env) -> None:
+    folder = _merged_and_pushed(env, "feature/merged")
+    seen_at_close: list[bool] = []
+    lines, log = logger()
+
+    remove_clone(
+        env.ws(),
+        folder,
+        False,
+        log,
+        before_delete=lambda: seen_at_close.append(_branch_on_github(env, "feature/merged")),
+        delete_remote_branch=True,
+    )
+
+    assert not folder.exists()
+    assert not _branch_on_github(env, "feature/merged")
+    assert seen_at_close == [False]
+    assert "Deleted the branch feature/merged on GitHub." in lines
+
+
+def test_remove_without_the_choice_keeps_the_branch_on_github(env: Env) -> None:
+    folder = _merged_and_pushed(env, "feature/kept")
+    lines, log = logger()
+
+    remove_clone(env.ws(), folder, False, log)
+
+    assert not folder.exists()
+    assert _branch_on_github(env, "feature/kept")
+    assert "Kept the branch feature/kept on GitHub. You chose to keep it." in lines
+
+
+def test_remove_goes_on_when_the_delete_on_github_fails(env: Env) -> None:
+    folder = _merged_and_pushed(env, "feature/refused")
+    write_executable(env.remote / "hooks" / "pre-receive", "#!/bin/sh\nexit 1\n")
+    lines, log = logger()
+
+    remove_clone(env.ws(), folder, False, log, delete_remote_branch=True)
+
+    assert not folder.exists()
+    assert _branch_on_github(env, "feature/refused")
+    assert any(line.startswith("Kept the branch feature/refused on GitHub.") for line in lines)
+
+
+def test_a_forced_remove_keeps_the_branch_on_github(env: Env) -> None:
+    folder = _merged_and_pushed(env, "feature/forced-keep")
+    sh(folder, "git", "fetch", "-q", "origin")
+    lines, log = logger()
+
+    remove_clone(env.ws(), folder, True, log, delete_remote_branch=True)
+
+    assert not folder.exists()
+    assert _branch_on_github(env, "feature/forced-keep")
+    assert any(
+        line.startswith("Kept the branch feature/forced-keep on GitHub. A forced removal")
+        for line in lines
+    )
+
+
+def test_remove_yes_deletes_a_merged_branch_on_github_by_default(
+    env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """remove --yes now deletes a merged branch on GitHub, and the output says so (D65)."""
+    folder = _merged_and_pushed(env, "feature/cli-merged")
+    monkeypatch.chdir(env.root)
+    monkeypatch.setattr(sys, "stdin", FakeStdin(is_a_tty=False))
+
+    assert main(["remove", folder.name, "--yes"]) == 0
+
+    assert not folder.exists()
+    assert not _branch_on_github(env, "feature/cli-merged")
+    assert "Deleted the branch feature/cli-merged on GitHub." in capsys.readouterr().out
+
+
+def test_remove_keep_remote_branch_keeps_a_merged_branch(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = _merged_and_pushed(env, "feature/cli-keep")
+    monkeypatch.chdir(env.root)
+
+    assert main(["remove", folder.name, "--yes", "--keep-remote-branch"]) == 0
+
+    assert not folder.exists()
+    assert _branch_on_github(env, "feature/cli-keep")
+
+
+def test_remove_follows_the_key_and_the_delete_flag_overrides_it(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = _merged_and_pushed(env, "feature/cli-key-off")
+    second = _merged_and_pushed(env, "feature/cli-key-override")
+    with (env.root / "draupnir.toml").open("a") as handle:
+        handle.write("\n[actions]\ndelete-remote-branch = false\n")
+    monkeypatch.chdir(env.root)
+
+    assert main(["remove", first.name, "--yes"]) == 0
+    assert main(["remove", second.name, "--yes", "--delete-remote-branch"]) == 0
+
+    assert _branch_on_github(env, "feature/cli-key-off")
+    assert not _branch_on_github(env, "feature/cli-key-override")
+
+
+def test_remove_refuses_both_remote_branch_flags_together(
+    env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(env.root)
+
+    with pytest.raises(SystemExit):
+        main(["remove", "x", "--keep-remote-branch", "--delete-remote-branch"])
+
+    assert "not allowed with argument" in capsys.readouterr().err
+
+
+def test_the_remove_question_says_what_happens_to_the_branch_on_github(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = _merged_and_pushed(env, "feature/cli-question")
+    sh(folder, "git", "fetch", "-q", "origin")
+    monkeypatch.chdir(env.root)
+    monkeypatch.setattr(sys, "stdin", FakeStdin(is_a_tty=True))
+    questions: list[str] = []
+
+    def answer_no(prompt: str = "") -> str:
+        questions.append(prompt)
+        return "n"
+
+    monkeypatch.setattr("builtins.input", answer_no)
+    main(["remove", folder.name])
+    main(["remove", folder.name, "--keep-remote-branch"])
+    main(["remove", folder.name, "--force"])
+
+    assert questions[0].endswith(
+        "\n  It also deletes the branch feature/cli-question on GitHub. Use "
+        "--keep-remote-branch to keep it. [y/N] "
+    )
+    assert questions[1].endswith("\n  It keeps the branch feature/cli-question on GitHub. [y/N] ")
+    assert questions[2].endswith(
+        "\n  It keeps the branch feature/cli-question on GitHub, because a forced removal does "
+        "not fetch. [y/N] "
+    )
+    assert folder.is_dir()
+
+
+def test_the_remove_question_names_why_a_branch_is_kept(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, log = logger()
+    folder = new_clone(env.ws(), "feature/cli-open", None, log)
+    commit(folder, "open.txt", "open\n", "work that main does not have")
+    sh(folder, "git", "push", "-q", "-u", "origin", "feature/cli-open")
+    monkeypatch.chdir(env.root)
+    monkeypatch.setattr(sys, "stdin", FakeStdin(is_a_tty=True))
+    questions: list[str] = []
+
+    def answer_no(prompt: str = "") -> str:
+        questions.append(prompt)
+        return "n"
+
+    monkeypatch.setattr("builtins.input", answer_no)
+    main(["remove", folder.name])
+
+    assert questions[0].endswith(
+        "\n  It keeps the branch feature/cli-open on GitHub. main does not have every change "
+        "of the branch feature/cli-open yet. [y/N] "
+    )

@@ -24,13 +24,14 @@ from helpers import (
 )
 from textual.content import Content
 from textual.pilot import Pilot
-from textual.widgets import Static
+from textual.widgets import Checkbox, Static
 
 from draupnir.cmux import GREEN, YELLOW, attach_line, session_name
 from draupnir.operations import push
 from draupnir.setup import new_clone, unsaved_work
 from draupnir.ui.app import DraupnirApp
 from draupnir.ui.confirm import ConfirmScreen
+from draupnir.ui.remove import RemoveScreen
 
 SIZE = (160, 50)
 
@@ -50,7 +51,7 @@ def _output_lines(app: DraupnirApp) -> list[str]:
 
 async def _wait_for_question(app: DraupnirApp, pilot: Pilot[None]) -> None:
     """Waits for the remove question, which opens after a worker has read the session."""
-    await wait_until(pilot, lambda: isinstance(app.screen, ConfirmScreen), "the remove question")
+    await wait_until(pilot, lambda: isinstance(app.screen, RemoveScreen), "the remove question")
 
 
 async def test_ui_remove_asks_for_confirmation_and_deletes_the_clone(env: Env) -> None:
@@ -66,7 +67,7 @@ async def test_ui_remove_asks_for_confirmation_and_deletes_the_clone(env: Env) -
 
         await pilot.click("#remove")
         await _wait_for_question(app, pilot)
-        assert isinstance(app.screen, ConfirmScreen)
+        assert isinstance(app.screen, RemoveScreen)
         assert folder.exists()
 
         await pilot.press("y")
@@ -91,7 +92,7 @@ async def test_ui_remove_deletes_a_clone_on_the_default_branch(env: Env) -> None
 
         await pilot.click("#remove")
         await _wait_for_question(app, pilot)
-        assert isinstance(app.screen, ConfirmScreen)
+        assert isinstance(app.screen, RemoveScreen)
 
         await pilot.press("y")
         await settle(app, pilot)
@@ -117,7 +118,7 @@ async def test_ui_remove_answered_no_keeps_the_clone(env: Env) -> None:
 
         await pilot.click("#remove")
         await _wait_for_question(app, pilot)
-        assert isinstance(app.screen, ConfirmScreen)
+        assert isinstance(app.screen, RemoveScreen)
 
         await pilot.press("escape")
         await pilot.pause()
@@ -725,7 +726,7 @@ async def test_ui_edit_config_reports_a_file_that_cannot_be_read(
 
 def _confirm_question(app: DraupnirApp) -> str:
     screen = app.screen
-    assert isinstance(screen, ConfirmScreen)
+    assert isinstance(screen, ConfirmScreen | RemoveScreen)
     return screen.question
 
 
@@ -796,7 +797,7 @@ async def test_ui_pr_flow_does_not_offer_removal_after_auto_merge(env: Env) -> N
         await settle(app, pilot)
 
         assert not app.busy
-        assert not isinstance(app.screen, ConfirmScreen)
+        assert not isinstance(app.screen, ConfirmScreen | RemoveScreen)
         assert folder.is_dir()
         assert "feature-pr-ui-auto" in _row_names(app)
         [pr] = env.gh.pull_requests()
@@ -806,6 +807,149 @@ async def test_ui_pr_flow_does_not_offer_removal_after_auto_merge(env: Env) -> N
         text = " ".join(lines)
         assert f"Auto-merge is on. GitHub merges pull request #{pr.number} after the" in text
         assert not any(line.startswith("=== Done: Remove") for line in lines)
+
+
+# ----- The branch on GitHub in the remove dialog (R33) -----------------------------------
+
+
+def _merged_clone(env: Env, branch: str) -> Path:
+    """A clone whose branch is on GitHub, and that main on GitHub already has."""
+    folder = new_clone(env.ws(), branch, None, logger()[1])
+    commit(folder, "merged.txt", "merged\n", f"work on {branch}")
+    sh(folder, "git", "push", "-q", "-u", "origin", branch)
+    sh(folder, "git", "push", "-q", "origin", f"{branch}:main")
+    sh(folder, "git", "fetch", "-q", "origin")
+    return folder
+
+
+def _on_github(env: Env, branch: str) -> bool:
+    return sh(env.remote, "git", "branch", "--list", branch) != ""
+
+
+def _remote_branch_box(app: DraupnirApp) -> Checkbox:
+    return app.screen.query_one("#delete-remote-branch", Checkbox)
+
+
+def _remote_branch_reason(app: DraupnirApp) -> str:
+    shown = app.screen.query_one("#remote-branch-reason", Static).visual
+    assert isinstance(shown, Content)
+    return shown.plain
+
+
+async def test_ui_remove_deletes_the_merged_branch_on_github_by_default(env: Env) -> None:
+    folder = _merged_clone(env, "feature/merged-ui")
+
+    app = DraupnirApp(env.ws())
+    async with app.run_test(size=SIZE) as pilot:
+        await _ask_to_remove(app, pilot, "feature-merged-ui")
+        box = _remote_branch_box(app)
+        assert box.value is True
+        assert not box.disabled
+        assert str(box.label) == "Also delete the branch feature/merged-ui on GitHub"
+        assert _remote_branch_reason(app) == (
+            "main has every change of the branch, as of the last fetch."
+        )
+
+        await pilot.press("y")
+        await settle(app, pilot)
+
+        assert not folder.exists()
+        assert not _on_github(env, "feature/merged-ui")
+        assert "Deleted the branch feature/merged-ui on GitHub." in _output_lines(app)
+
+
+async def test_ui_remove_with_the_box_unchecked_keeps_the_branch(env: Env) -> None:
+    folder = _merged_clone(env, "feature/keep-ui")
+
+    app = DraupnirApp(env.ws())
+    async with app.run_test(size=SIZE) as pilot:
+        await _ask_to_remove(app, pilot, "feature-keep-ui")
+        await pilot.click("#delete-remote-branch")
+        await pilot.pause()
+        assert _remote_branch_box(app).value is False
+
+        await pilot.press("y")
+        await settle(app, pilot)
+
+        assert not folder.exists()
+        assert _on_github(env, "feature/keep-ui")
+
+
+async def test_ui_remove_shows_a_disabled_box_for_a_branch_that_is_not_merged(env: Env) -> None:
+    folder = new_clone(env.ws(), "feature/open-ui", None, logger()[1])
+    commit(folder, "open.txt", "open\n", "work that main does not have")
+    sh(folder, "git", "push", "-q", "-u", "origin", "feature/open-ui")
+
+    app = DraupnirApp(env.ws())
+    async with app.run_test(size=SIZE) as pilot:
+        await _ask_to_remove(app, pilot, "feature-open-ui")
+        box = _remote_branch_box(app)
+        assert box.value is False
+        assert box.disabled
+        assert _remote_branch_reason(app) == (
+            "main does not have every change of the branch feature/open-ui yet."
+        )
+
+        await pilot.press("escape")
+        await settle(app, pilot)
+
+
+async def test_ui_remove_shows_no_box_for_a_branch_that_is_not_on_github(env: Env) -> None:
+    new_clone(env.ws(), "feature/local-ui", None, logger()[1])
+
+    app = DraupnirApp(env.ws())
+    async with app.run_test(size=SIZE) as pilot:
+        await _ask_to_remove(app, pilot, "feature-local-ui")
+        assert not app.screen.query("#delete-remote-branch")
+
+        await pilot.press("escape")
+        await settle(app, pilot)
+
+
+async def test_ui_remove_box_starts_unchecked_when_the_key_is_false(env: Env) -> None:
+    folder = _merged_clone(env, "feature/key-off")
+    append_config(env.root, "\n[actions]\ndelete-remote-branch = false\n")
+
+    app = DraupnirApp(env.ws())
+    async with app.run_test(size=SIZE) as pilot:
+        await _ask_to_remove(app, pilot, "feature-key-off")
+        box = _remote_branch_box(app)
+        assert box.value is False
+        assert not box.disabled
+
+        await pilot.press("y")
+        await settle(app, pilot)
+
+        assert not folder.exists()
+        assert _on_github(env, "feature/key-off")
+
+
+async def test_ui_offer_after_a_merge_has_the_box_and_deletes_the_branch(env: Env) -> None:
+    folder = new_clone(env.ws(), "feature/pr-box", None, logger()[1])
+    sha = commit(folder, "feature.txt", "feature work\n", "add feature file")
+    env.gh.set_build(sha, [Poll(check_runs=[CheckRun("build")])])
+    # GitHub keeps the branch after the merge, so draupnir is the one to delete it.
+    env.gh.set_delete_branch_on_merge(False)
+
+    app = DraupnirApp(env.ws())
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+        _select(app, "feature-pr-box")
+        await pilot.pause()
+        await pilot.click("#pr-merge")
+        await pilot.pause()
+        await pilot.press("y")
+        await settle(app, pilot)
+        await _wait_for_question(app, pilot)
+
+        assert _confirm_question(app).startswith("The branch is merged.")
+        assert _remote_branch_box(app).value is True
+
+        await pilot.press("y")
+        await settle(app, pilot)
+
+        assert not folder.exists()
+        assert not _on_github(env, "feature/pr-box")
 
 
 async def test_ui_cmux_workspace_is_hidden_outside_cmux(env: Env) -> None:

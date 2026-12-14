@@ -106,7 +106,8 @@ build, so the check stops before it asks GitHub and says to push first.
 
 **D17. Auto-merge when a review is missing.** When GitHub refuses the merge for a missing review,
 the flow turns on auto-merge. After a finished merge, `main/` is updated and draupnir offers to
-remove the clone. It never deletes the remote branch.
+remove the clone. The merge itself never deletes the remote branch. The removal does, when that
+loses nothing (D65).
 
 **D22. The pull request flow reads structured state.** It reads `gh pr view --json`, checks that
 rebase merges are allowed before it pushes, only uses a pull request into the default branch, and
@@ -382,6 +383,39 @@ of one that is going away. The copies go to `removed/` in the workspace root, wh
 clone, so nothing lands in a commit by accident, and draupnir never empties that folder itself.
 What draupnir put in the clone is left out of the count, so a large `.m2repo` is never even
 walked, and so are the files of `local-files`, because `main/` keeps its own copy.
+
+**D65. Remove deletes the branch on GitHub when that loses nothing.** A merged branch stayed on
+GitHub unless the repository deleted head branches on merge, and a branch that reached the
+default branch through "Fast-forward main" never went away. The user deleted them by hand. Now
+the removal deletes the branch too. The remove dialog has a checkbox, "Also delete the branch
+<name> on GitHub", which is checked by default. `actions.delete-remote-branch` sets that default,
+and on the command line it decides alone, with `--keep-remote-branch` and
+`--delete-remote-branch` to override it for one run.
+
+The delete is safe or it does not happen. The removal fetches anyway, and after that fetch it
+deletes only when the removal is not forced, the branch has an upstream on origin, that upstream
+is not a main branch of the workspace, the default branch has every change of `origin/<branch>`,
+no other clone has the branch checked out or tracks it, and `gh pr list --head` finds no open
+pull request, which the delete would close. It compares the remote branch's commit and not the
+local head, so commits that someone else pushed count too, and it compares changes, the way D59
+does, so a rebase merge counts as merged. When `gh` cannot answer, the branch is kept. The push is
+`git push --porcelain --force-with-lease=refs/heads/<b>:<sha> origin :refs/heads/<b>`, with the
+sha the fetch saw, so a push made after the fetch is never lost. The dialog runs the checks that
+need no network against the last fetch (D32). It shows the result under the checkbox, and it
+disables the checkbox when a check fails.
+
+A kept branch never stops a removal, because it loses nothing. The output always says what
+happened to the branch, and after a failed delete it names the command that deletes it by hand.
+The delete runs after `keep-on-remove` and before the terminal closes, while the clone still has
+the refs of its fetch.
+
+The rejected alternatives were a default of `false` and a delete that only the dashboard does.
+Both leave the branches piling up, which is the problem this solves, and the checks already make
+the delete safe. The cost is a change for scripts: `draupnir remove --yes` now deletes a merged
+branch on GitHub. It is announced in the README, in `--help`, in the configuration docs and in the
+output of every removal. Turning on "Automatically delete head branches" on GitHub, or passing
+`--delete-branch` to `gh pr merge`, was not enough on its own, because neither sees a fast-forward
+of main.
 
 **D26. The dashboard refreshes on a timer.** Every `ui.refresh-seconds`. The timer never fetches,
 and skips a read while an action or another read runs.
